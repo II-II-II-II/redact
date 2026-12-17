@@ -1,0 +1,15 @@
+# Tested versions (macOS 26, Apple Silicon, Python 3.13). setup.sh installs these into .venv.
+pymupdf==2.2                  # PDF reading, true redaction (AGPL-3.0)
+pillow==13.0.0
+pillow_heif==1.9.0            # HEIC photos
+lxml==6.2.1                   # Word/Excel XML
+openpyxl==3.1.5
+python-stdnum==2.2            # checksums: EIN, routing, IBAN, Luhn
+gliner==0.2.30                # NER safety net (nvidia/gliner-PII)
+torch==2.15.0
+transformers==5.22.2
+huggingface_hub==2.8.0
+pyobjc-framework-Vision==13.1 # Apple Vision OCR
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-Cocoa==13.1
+python-docx==1.2.0            # tests only: builds the fake corpus
