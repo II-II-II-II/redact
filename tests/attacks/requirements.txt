@@ -1,0 +1,15 @@
+# For the attack tests only (an independent toolset; shares no code with the redactor).
+pikepdf
+pdfminer.six
+pypdf
+pymupdf
+rapidfuzz
+exifread
+piexif
+img2pdf
+fonttools
+pillow
+pillow_heif
+openpyxl
+python-docx
+lxml

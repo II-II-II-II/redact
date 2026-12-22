@@ -13,9 +13,12 @@ Dear Margaret,                                 ->   Dear [PERSON_1],
 
 - **Same format out.** PDF (text or scanned), Word `.docx`, Excel `.xlsx`, CSV/TSV, and
   JPG/PNG/HEIC/TIFF in; the same type out, with the layout kept.
-- **Real removal.** Redacted text is deleted from the file, not hidden under a black box. Hidden
-  data goes too: form fields, tracked deletions, comments, document properties, PDF
-  metadata and attachments, photo EXIF/GPS.
+- **Real removal.** Redacted text is deleted from the file, not hidden under a black box, and
+  picture pixels under a box are overwritten. Hidden data goes too: form fields and their
+  stored values, tracked deletions, comments, document properties, thumbnails, PDF
+  metadata, attachments, JavaScript and tagged-PDF alt text, anything outside the visible
+  page, Word/Excel template paths, embedded workbooks, pivot caches, photo EXIF/GPS. An
+  attack test suite tries to get the data back with independent tools (see Tests).
 - **Consistent labels.** `[PERSON_1]` is the same person everywhere in a file, and across
   files processed together, so whoever reads the copy can still follow who paid whom.
 - **You choose.** A checklist shows everything found; untick what to keep (say, names but
@@ -29,12 +32,12 @@ Three detectors, then a second look:
 
 | Stage | Code | What it does |
 |---|---|---|
-| Read | `extract.py`, `ocr.py` | PDF text layer, form fields and annotations; scans and pictures through Apple Vision OCR (character-exact boxes); Word/Excel XML including headers, footers, comments, tracked deletions, properties and embedded pictures; CSV |
-| Find | `patterns.py` | Checksum- and context-validated SSN, EIN/ITIN, card numbers (Luhn), routing numbers (ABA), IBAN, account numbers, phones, emails, dates of birth, IPs, MRNs, licenses |
+| Read | `extract.py`, `ocr.py` | PDF text layer plus Apple Vision OCR of every rendered page (character-exact boxes), so scans, text drawn as shapes and fonts that don't decode are read too; hidden layers, text outside the crop box, form fields, annotations, bookmarks; Word/Excel XML including headers, footers, comments, tracked deletions, properties, glossary, charts, pivot caches, link targets, document variables, embedded workbooks and pictures; CSV in any encoding Excel writes |
+| Find | `patterns.py` | Checksum- and context-validated SSN (also in comb boxes), EIN/ITIN, card numbers (Luhn), routing numbers (ABA), IBAN, account numbers, crypto wallet addresses (Bitcoin and Ethereum, checksums verified), VINs (check digit), phones, emails, dates of birth, IPs, MRNs, licenses |
 | Find | `ner.py` | [GLiNER-PII](https://huggingface.co/nvidia/gliner-PII) for names and addresses, as a safety net |
 | Find | `llm.py`, `detect.py` | A local LLM ([Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) reads the text with the candidates, rejects false hits, finds what the rules can't (a lone first name, a child's school, a diagnosis), groups every spelling of a name under one person, classifies table columns, and uses vision to find signatures and photos |
-| Write | `apply.py` | PyMuPDF redaction (text deleted, image pixels blanked); XML-level edits in Word/Excel that work across formatting runs; pixel boxes on images |
-| Check | `verify.py` | Re-reads the output the way an outsider would (scans are re-OCR'd): any removed value still present, new pattern hits, the LLM asked "is anything personal left?", hidden data. Anything found is redacted and the file rewritten (at most 2 rounds) |
+| Write | `apply.py` | PyMuPDF redaction (text deleted, image pixels blanked, glyphs drawn as shapes removed, content outside the visible page cut away), then the PDF's other parts are stripped and every string left in it is checked; XML-level edits in Word/Excel that work across formatting runs, embedded files included; pixel boxes on images |
+| Check | `verify.py` | Re-reads the output the way an outsider would (every page re-OCR'd, every PDF object and Office part searched): any removed value still present, new pattern hits, the LLM asked "is anything personal left?", hidden data. Anything found is redacted and the file rewritten (at most 2 rounds). The copy is built in a private folder and only moved to `output/` when finished |
 
 Matching is by value, not position: every spelling of every entity is replaced everywhere,
 and each person also covers the parts of their name, so a lone surname is caught. That
@@ -145,8 +148,9 @@ Without a vision projector, signatures and photos on scans are not found.
 ## Tests
 
 ```bash
-./tests/run.sh                 # builds the fake corpus, redacts it, checks every output
+./tests/run.sh                 # 8 fake documents with planted PII and traps
 ./tests/run.sh letter.docx     # one document
+./tests/attacks/run.sh         # attack suite: try to get removed data back (about 20 minutes)
 ```
 
 `tests/make_corpus.py` writes 8 fake documents full of planted PII and traps:
@@ -160,23 +164,58 @@ Without a vision projector, signatures and photos on scans are not found.
 - a Word file whose name contains a surname.
 
 Every value is invented (555-01xx phones, test card numbers, example.com emails). The check
-reads each output with independent readers: PDF text, metadata and OCR of the rendered
-pages; raw Word/Excel XML including attribute values; EXIF. It fails on any leak or on
-over-redaction of words that should survive.
+reads each output with independent readers and fails on any leak or on over-redaction of
+words that should survive.
 
-Last two runs: 0 leaks and 0 over-redactions across all 8, about 8-30 s per document on an
-M1 Max. When a name is deliberately withheld from the first pass, the second check catches it.
+`tests/attacks/` builds 32 documents that hide personal data where redaction tools usually
+fail, redacts each, and then attacks the copy with tools that share no code with the
+redactor. The hiding places:
+- **PDF:** text outside the crop box or off the page, hidden layers, text under a picture
+  and in white, form fields and their stored values, annotations, attachments, JavaScript,
+  page thumbnails, tagged-PDF alt text, an old revision of the file, ligatures, accents
+  stored as separate marks, a font whose characters don't decode, text drawn as shapes,
+  CCITT and JPEG scans, rotated pages, comb boxes, letter-spaced names, and a page that
+  tells the model to report nothing.
+- **Office and images:** Word thumbnails, template paths, document variables, glossary,
+  text boxes, data-bound fields, embedded workbooks; Excel pivot caches, hidden sheets,
+  headers and footers, external links, sheet names; EXIF thumbnails, PNG text chunks,
+  multi-page TIFF, HEIC; UTF-16 and cp1252 CSV, a Coinbase-style crypto export.
+
+The attacks:
+- read the raw bytes, including streams only an old revision points to;
+- walk every PDF object (pikepdf);
+- extract text with pdfminer.six and pypdf;
+- OCR the rendered pages with Apple Vision and tesseract;
+- "lift the boxes": delete every drawn shape, turn invisible and white text black, drop
+  clipping, force hidden layers on, widen the page, then OCR it again;
+- OCR every embedded image on its own;
+- search every Office part, attribute value, nested package and binary member.
+
+Both suites also run on real layouts: the IRS forms W-2, W-9, 1040, 1095-A, 1099-NEC,
+1099-DA and 8949, filled with fake data (fillable, flattened and scanned); public sample
+policies, statements, EOBs and a crypto tax report; and synthetic insurance and tax
+documents from Gretel's `synthetic_pii_finance_multilingual` dataset.
 
 ## Limits
 
 - **No redaction tool is perfect.** The LLM is not deterministic and can miss things; the
   second check catches most misses, not all. Skim the copy before sharing anything highly
   sensitive.
-- Not supported: `.doc`, `.xls`, `.pptx`, password-protected PDFs.
+- **Box sizes show lengths.** A box covers what it removed, and the text around it keeps its
+  place, so someone can estimate how long a removed name was. Every redaction that keeps
+  the layout has this property.
+- **Unlabeled numbers are not assumed personal.** Nine digits in comb boxes with no "SSN"
+  label nearby are left alone, because routing numbers look the same.
+- Not supported: `.doc`, `.xls`, `.pptx`, password-protected PDFs, macro files.
 - Handwriting is only as good as OCR. Low-confidence lines are flagged in the report.
 - PDF labels are drawn as new text. Readers that ignore position (pypdf, for one) list them
   at the end of the page; layout-aware readers put them in place.
-- Excel comments are blanked, not deleted. Chart caches are not re-checked.
+- **Accessibility tags are removed.** The redacted PDF drops its tagged-PDF structure, because
+  the structure can hold copies of removed text.
+- **Excel pivot caches are emptied.** Excel rebuilds them from the redacted data when the file
+  opens.
+- **Every PDF page is OCR'd.** This catches text the text layer hides; it adds about 1-2 s per
+  page.
 - English and US-centric patterns (SSN, EIN, ABA). The LLM handles other formats, but less
   reliably.
 

@@ -28,6 +28,15 @@ case "${1:-status}" in
     healthy && exit 0
     [ -x "$LLAMA_BIN/llama-server" ] || { echo "llama-server not found: brew install llama.cpp" >&2; exit 1; }
     [ -f "$MODEL" ] || { echo "model not found: $MODEL (see README.md, 'Install')" >&2; exit 1; }
+    # Already starting (the folder watcher and a Finder action at once): wait for it.
+    if pgrep -f "llama-server.*--port ${PORT}" >/dev/null; then
+      echo "llama-server on port ${PORT} is starting; waiting..." >&2
+      for _ in $(seq 1 150); do
+        healthy && exit 0
+        pgrep -f "llama-server.*--port ${PORT}" >/dev/null || break
+        sleep 2
+      done
+    fi
     # One model server at a time: two big models swap memory, and swapping has produced
     # corrupted output. A different llama-server is the user's to stop.
     if pgrep -f "llama-server" >/dev/null; then

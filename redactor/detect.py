@@ -8,14 +8,15 @@ Three detectors, one result:
 Tables get one more step first: Qwen classifies each column from samples, so a
 "full_name" column is redacted wholesale and only free-text columns are read cell by cell.
 """
-import re, time
+import bisect, re, time, unicodedata
 from collections import OrderedDict
 
 from . import config, llm, ner, patterns
-from .model import Entity, Visual
+from .model import Entity, Unit, Visual
 
 NUMERIC = {"SSN", "TAX_ID", "ACCOUNT", "CARD", "ROUTING", "PHONE", "ID_NUMBER", "MEDICAL_ID"}
 CHUNK = 7000            # characters per model call (~2k tokens)
+SMALL_TABLE = 400       # cells; smaller tables are read row by row
 TITLES = {"mr", "mrs", "ms", "miss", "dr", "prof", "sir", "madam", "dear", "mother", "father", "son", "daughter"}
 GLINER_KEEP = {"PERSON": 0.5, "ADDRESS": 0.6, "EMAIL": 0.6, "PHONE": 0.7, "SSN": 0.7, "CARD": 0.7,
                "ACCOUNT": 0.8, "MEDICAL_ID": 0.8, "ID_NUMBER": 0.8}
@@ -27,6 +28,15 @@ def norm(cat, value):
     if cat in NUMERIC and re.search(r"\d", value) and not re.search(r"[A-Za-z]{2,}", value):
         return re.sub(r"\D", "", value)
     return " ".join(t for t in re.split(r"[\s,.]+", value.lower()) if t)
+
+
+def _name_like(v):
+    """A capitalized name, or a lowercase one of two or more words ("lena achterberg" in a
+    memo). A single lowercase word is too likely to be an ordinary word ("will", "bill")."""
+    if re.search(r"[A-Z]", v):
+        return True
+    toks = v.split()
+    return len(toks) >= 2 and all(re.fullmatch(r"[^\W\d_](?:[^\W\d_]|['’.-])*", t) for t in toks)
 
 
 def _tokens(v):
@@ -62,7 +72,7 @@ class Groups:
 
     def add(self, cat, value, src, key=None):
         value = value.strip().strip(",;:")
-        if len(value) < 2 or (cat == "PERSON" and (not re.search(r"[A-Z]", value) or norm(cat, value) in TITLES)):
+        if len(value) < 2 or (cat == "PERSON" and (norm(cat, value) in TITLES or not _name_like(value))):
             return None
         n = (cat, norm(cat, value))
         key = self.idx.get(n) or key or f"{cat}:{n[1]}"
@@ -86,52 +96,97 @@ class Groups:
 
 # ---------- matching: shared by counting, writing and leak checks ----------
 
+# Accented forms of each plain letter ("n" -> ñ ń ň ņ ...), so matching ignores accents:
+# a model's copy may drop them ("Pena"), and PDFs may store them as separate marks.
+_ACCENTED = {}
+for _cp in range(0xC0, 0x250):
+    _c = chr(_cp); _b = unicodedata.normalize("NFD", _c)[0]
+    if _b != _c and _b.isascii() and _b.isalpha():
+        _ACCENTED.setdefault(_b, set()).add(_c)
+_MARKS = "[\u0300-\u036f]*"
+
+
+def _chars(t):
+    """Regex for literal text that ignores accents (é, e + combining accent, or plain e),
+    hyphen variants (soft hyphen, non-breaking hyphen) and curly apostrophes."""
+    out = []
+    for ch in unicodedata.normalize("NFD", t):
+        if unicodedata.combining(ch):
+            continue
+        if ch in "-\u00ad\u2010\u2011":
+            out.append("[-\u00ad\u2010\u2011]")
+        elif ch in "'\u2019":
+            out.append("['\u2019]")
+        elif ch.isalpha():
+            alts = "".join(sorted(_ACCENTED.get(ch.lower(), set()) | _ACCENTED.get(ch.upper(), set())))
+            out.append(f"[{re.escape(ch)}{alts}]{_MARKS}" if alts else re.escape(ch) + _MARKS)
+        else:
+            out.append(re.escape(ch))
+    return "".join(out)
+
+
 def variant_regex(cat, v):
     if cat in NUMERIC and re.search(r"\d", v) and not re.search(r"[A-Za-z]{2,}", v):
         d = re.sub(r"\D", "", v)
+        if re.search(r"[A-Za-z]", v) and len(d) >= 4:
+            # An ID with a letter in it (license "A457-882-104-551"): the letter stays part
+            # of the value; separators between characters are flexible.
+            chars = re.sub(r"[^0-9A-Za-z]", "", v)
+            sep = r"[\s.\-()/]{0,2}"
+            core = re.search(r"\d.*\d|\d", chars).group()
+            lead, trail = chars[:chars.index(core)], chars[chars.index(core) + len(core):]
+            body = sep.join(map(re.escape, core))
+            if lead:
+                body = f"(?:{sep.join(map(re.escape, lead))}{sep})?" + body     # also without its letter
+            if trail:
+                body += f"(?:{sep}{sep.join(map(re.escape, trail))})?"
+            return f"(?<![0-9A-Za-z])(?i:{body})(?![0-9A-Za-z])"
         if len(d) >= 4:
-            body = r"[\s.\-()/]{0,2}".join(d)
+            # Short numbers (an account's last four) only as written, with at most a space or
+            # dash between digits: "33.77" or "12/34" are amounts and dates, not "3377".
+            sep = r"[\s.\-()/]{0,2}" if len(d) > 5 else r"[ \-]?"
+            body = sep.join(d)
             pre = r"(?:\+?1[\s.\-]?)?\(?" if cat == "PHONE" else ""
             return f"(?<![0-9A-Za-z]){pre}{body}(?![0-9A-Za-z])"
     toks = [t for t in re.split(r"[\s,]+", v) if t]
-    body = r"[\s,]+".join(map(re.escape, toks))
+    body = r"[\s,]+".join(map(_chars, toks))
     edge_l = r"(?<![0-9A-Za-z])" if re.match(r"\w", toks[0]) else ""
     edge_r = r"(?![0-9A-Za-z])" if re.search(r"\w$", toks[-1]) else ""
     if cat == "PERSON" and len(toks) == 1:
         # one-word names are case-sensitive (so "Will" doesn't eat "will"), plus ALL CAPS
-        alt = re.escape(toks[0].upper())
+        alt = _chars(toks[0].upper())
         return f"{edge_l}(?:{body}|{alt}){edge_r}"
     return f"{edge_l}(?i:{body}){edge_r}"
 
 
 class Matcher:
+    """One regex for every spelling of every entity. Each spelling is its own named group, so
+    a match maps straight to its entity -- also when the text writes it differently from the
+    spelling found ("+1 (541) 555-0187" for "(541) 555-0187")."""
     def __init__(self, entities):
         pairs = sorted(((v, e) for e in entities for v in e.values), key=lambda p: -len(p[0]))
-        self.lookup = {}
-        alts = []
+        self.ents, self.values, alts = [], [], []
         for v, e in pairs:
-            self.lookup.setdefault(norm(e.category, v), e)
-            self.lookup.setdefault(norm("PERSON", v), e)
-            alts.append(variant_regex(e.category, v))
-        self.rx = re.compile("|".join(f"(?:{a})" for a in alts)) if alts else None
+            alts.append(f"(?P<g{len(self.ents)}>{variant_regex(e.category, v)})")
+            self.ents.append(e); self.values.append(v)
+        self.rx = re.compile("|".join(alts)) if alts else None
 
     def find(self, text):
         """[(start, end, entity)], left to right, longest spelling first."""
         if not self.rx or not text:
             return []
-        out = []
-        for m in self.rx.finditer(text):
-            s = m.group()
-            e = None
-            for cat_guess in ("SSN", "PERSON"):
-                e = self.lookup.get(norm(cat_guess, s))
-                if e:
-                    break
-            if e is None:
-                e = self.lookup.get(re.sub(r"\D", "", s)) or self.lookup.get(norm("PERSON", s))
-            if e is not None:
-                out.append((m.start(), m.end(), e))
-        return out
+        return [(m.start(), m.end(), self.ents[int(m.lastgroup[1:])]) for m in self.rx.finditer(text)]
+
+
+# Name parts that are also everyday words in financial and insurance papers ("Will Price":
+# not every "Price" column header is him). They are still redacted where a detector lists
+# them on their own ("Dear Will"); they are just not added automatically.
+COMMON_WORDS = {"will", "may", "june", "april", "august", "grant", "price", "bill", "mark", "bank", "banks", "cash",
+                "gold", "silver", "rose", "hope", "faith", "summer", "winter", "page", "king", "young", "rich",
+                "sterling", "major", "chase", "case", "day", "long", "best", "field", "hill", "park", "lake", "street",
+                "lane", "west", "north", "south", "east", "hall", "stone", "wells", "bond", "charge", "fair", "penny",
+                "rate", "value", "money", "branch", "story", "short", "little", "small", "free", "love", "ward", "fee",
+                "due", "net", "total", "balance", "credit", "power", "trust", "joy", "dean", "ray", "frank", "guy"}
 
 
 def add_name_parts(ents):
@@ -146,7 +201,7 @@ def add_name_parts(ents):
         for v in list(e.values):
             for tok in re.split(r"[\s,]+", v):
                 tok = tok.strip(".'’")
-                if (len(tok) >= 3 and tok[0].isupper() and tok.lower() not in TITLES
+                if (len(tok) >= 3 and tok[0].isupper() and tok.lower() not in TITLES | COMMON_WORDS
                         and not tok.isdigit() and norm("PERSON", tok) not in taken):
                     e.values.append(tok); taken.add(norm("PERSON", tok))
     return ents
@@ -196,9 +251,49 @@ def _chunks(units):
         yield buf
 
 
-def _in_text(value, text):
-    squash = lambda s: re.sub(r"\s+", " ", s).lower()
-    return squash(value) in squash(text)
+def _implausible(kind, bbox, page):
+    """The vision model sometimes calls a whole page a signature. A signature covers a small
+    area and little printed text; a photo of a person is not the whole page of a document."""
+    x0, y0, x1, y1 = bbox
+    area = (x1 - x0) * (y1 - y0)
+    inside = sum(1 for ln in page.lines if ln.conf >= 0.5 and ln.bbox[0] >= x0 - 0.01 and ln.bbox[2] <= x1 + 0.01
+                 and ln.bbox[1] >= y0 - 0.01 and ln.bbox[3] <= y1 + 0.01)
+    if kind == "SIGNATURE" and (area > 0.25 or inside >= 3):
+        return f"{area:.0%} of the page, {inside} printed lines inside"
+    if kind == "PHOTO" and (area > 0.7 or inside >= 4):
+        return f"{area:.0%} of the page, {inside} printed lines inside"
+    return None
+
+
+def _screen_cells(units):
+    """Cells of a not-personal column that GLiNER thinks hold a person, address or contact."""
+    joined, starts, pos = [], [], 0
+    for u in units:
+        starts.append(pos); joined.append(u.text); pos += len(u.text) + 1
+    hits = ner.find("\n".join(joined))
+    keep = {"PERSON", "ADDRESS", "EMAIL", "PHONE", "SSN", "CARD", "ACCOUNT"}
+    picked = sorted({bisect.bisect_right(starts, h[0]) - 1 for h in hits
+                     if h[2] in keep and h[4] >= GLINER_KEEP.get(h[2], 0.5)})
+    return [units[i] for i in picked]
+
+
+def _locate(value, text):
+    """The value as the document writes it, or None if it isn't there (a made-up value).
+    The model's copy may differ in case, spacing or Unicode form; letter-spaced text
+    ("T O B I A S") and forms' comb boxes are found too."""
+    v = unicodedata.normalize("NFC", value.strip())
+    toks = v.split()
+    if not toks:
+        return None
+    m = re.search(r"\s+".join(map(_chars, toks)), text, re.I)
+    if m:
+        return m.group()
+    chars = [c for c in v if not c.isspace()]
+    if len(chars) >= 6:
+        m = re.search(r"\s{0,3}".join(map(_chars, chars)), text, re.I)
+        if m:
+            return m.group()
+    return None
 
 
 def detect(doc, think=False, log=lambda *a: None):
@@ -207,11 +302,22 @@ def detect(doc, think=False, log=lambda *a: None):
     text_units = [u for u in doc.units if u.kind not in ("cell", "header")]
     cell_units = [u for u in doc.units if u.kind in ("cell", "header")]
 
-    # Tables: classify columns, take PII columns wholesale, send free-text cells to the model.
+    # Tables. Small ones are read row by row, so a label and its value stay together
+    # ("DOB | 11/02/1981" on a form-like sheet). Big ones: classify columns, take PII columns
+    # wholesale, send free-text cells to the model.
     if cell_units:
+        rows = OrderedDict()
+        for u in cell_units:
+            if u.ref:
+                rows.setdefault(u.ref["sheet"], OrderedDict()).setdefault(u.ref["row"], []).append(u)
+        small = {t for t, rs in rows.items() if sum(map(len, rs.values())) <= SMALL_TABLE}
+        for t in small:
+            for r, us in rows[t].items():
+                text_units.append(Unit(f"row:{t}:{r}", " | ".join(u.text for u in us),
+                                       f"sheet '{t}' row {r}" if t else f"row {r}", "text"))
         tables = OrderedDict()
         for u in cell_units:
-            if u.kind == "cell" and u.ref and u.ref.get("col"):
+            if u.kind == "cell" and u.ref and u.ref.get("col") and u.ref["sheet"] not in small:
                 tables.setdefault(u.ref["sheet"], OrderedDict()).setdefault(u.ref["col"], []).append(u)
         for name, cols in tables.items():
             samples = {}
@@ -223,7 +329,11 @@ def detect(doc, think=False, log=lambda *a: None):
                     if len(seen) >= 8:
                         break
                 samples[c] = seen
-            kinds = llm.classify_columns(name or "table", samples)
+            try:
+                kinds = llm.classify_columns(name or "table", samples)
+            except Exception as e:     # then every cell is read: slower, never less thorough
+                kinds = {}
+                doc.warnings.append(f"columns of {name or 'the table'} could not be classified ({e}); every cell was read")
             log(f"  columns in {name or 'table'}: " + ", ".join(f"{c}={k}" for c, k in kinds.items()))
             for c, us in cols.items():
                 k = kinds.get(c, "FREE_TEXT")
@@ -235,8 +345,13 @@ def detect(doc, think=False, log=lambda *a: None):
                             text_units.append(u)   # doesn't look like the column's kind: read it
                 elif k == "FREE_TEXT":
                     text_units.extend(us)
+                else:
+                    # "Not personal" is a judgment on 8 samples. A name further down ("Zelle to
+                    # Ann Lee" in a payee column) still gets read: GLiNER screens every cell.
+                    text_units.extend(_screen_cells(us))
         # cells outside a named column (no header) still get read
-        text_units.extend(u for u in cell_units if u.kind == "cell" and not (u.ref and u.ref.get("col")))
+        text_units.extend(u for u in cell_units if u.kind == "cell" and not (u.ref and u.ref.get("col"))
+                          and not (u.ref and u.ref["sheet"] in small))
         for u in cell_units:     # validated patterns over every cell, whatever its column
             for s, e, cat, val in patterns.find(u.text):
                 groups.add(cat, val, "pattern")
@@ -264,14 +379,15 @@ def detect(doc, think=False, log=lambda *a: None):
         log(f"  Qwen4 read {len(text)} chars in {time.time() - t:.1f}s: {len(out['items'])} items")
         rejected |= {norm("PERSON", r) for r in out["not_personal"]}
         for it in out["items"]:
-            if not _in_text(it["text"], text):
+            real = _locate(it["text"], text)
+            if not real:
                 continue      # not in the document: a made-up value, ignore it
             cat = it["category"]
             if cat in ("PERSON", "ADDRESS", "ORG", "HEALTH", "OTHER"):
                 key = whos.setdefault((cat, norm("PERSON", it["who"] or it["text"])), f"{cat}#who:{norm('PERSON', it['who'] or it['text'])}")
-                groups.add(cat, it["text"], "qwen", key=key)
+                groups.add(cat, real, "qwen", key=key)
             else:
-                groups.add(cat, it["text"], "qwen")
+                groups.add(cat, real, "qwen")
 
     # GLiNER hits Qwen didn't veto (a safety net for names it overlooked).
     for u, (s, e, cat, val, score) in gl_hits:
@@ -307,8 +423,15 @@ def detect(doc, think=False, log=lambda *a: None):
     for u in doc.units:
         if u.kind == "ocr" and u.ref is not None:
             t = time.time()
-            for kind, bbox in llm.find_visuals(u.ref.image_path):
-                visuals[kind].append((u.where, Visual(u.id, bbox, kind)))
+            try:
+                for kind, bbox in llm.find_visuals(u.ref.image_path):
+                    why = _implausible(kind, bbox, u.ref)
+                    if why:
+                        doc.warnings.append(f"{u.where}: ignored a suggested {kind.lower()} box ({why}); look for signatures and photos yourself")
+                        continue
+                    visuals[kind].append((u.where, Visual(u.id, bbox, kind)))
+            except Exception as e:
+                doc.warnings.append(f"{u.where}: the signature and photo check failed ({e}); look for signatures yourself")
             log(f"  vision on {u.where}: {time.time() - t:.1f}s")
 
     ents = assign_labels(groups, doc.units, visuals)

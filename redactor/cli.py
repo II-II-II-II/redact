@@ -83,13 +83,24 @@ def cmd_apply(a):
 
 
 def cmd_auto(a):
-    book = pipeline.LabelBook()
+    """Exit status: 0 all clean, 3 a copy needs a look (see its report), 1 a file failed."""
+    book, status = pipeline.LabelBook(), 0
     for f in a.files:
         say(f"\n== {os.path.basename(f)}")
-        doc, ents = pipeline.scan(f, think=a.think, log=say if a.verbose else (lambda *x: None))
-        book.relabel(ents)
-        _summary(f, ents, values=a.show_values)
-        _done(pipeline.finish(doc, ents, out_dir=a.out, log=say if a.verbose else (lambda *x: None)))
+        try:
+            doc, ents = pipeline.scan(f, think=a.think, log=say if a.verbose else (lambda *x: None))
+            book.relabel(ents)
+            _summary(f, ents, values=a.show_values)
+            r = pipeline.finish(doc, ents, out_dir=a.out, log=say if a.verbose else (lambda *x: None))
+            _done(r)
+            c = r["check"]
+            if c["leaks"] or c["suspects"] or c["hidden"]:
+                status = max(status, 3)
+        except Exception as e:
+            say(f"FAILED: {type(e).__name__}: {e} -- no copy written")
+            _log_error(f, e)
+            status = 1
+    sys.exit(status)
 
 
 def _process(path, book, interactive=True, out_dir=None):

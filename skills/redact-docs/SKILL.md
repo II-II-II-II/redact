@@ -30,9 +30,10 @@ redact auto "/path/to/file.pdf"            # several files at once share labels
   (longer for scans), so use `run_in_background: true` for big files or batches.
 - It prints labels and counts only, plus the copy's path, e.g.
   `~/Redact/output/statement.redacted.pdf`. The file name is redacted too.
-- Read the copy and the report next to it (`...redacted.report.md`, labels only). If the
-  report or the output says CHECK with leaks or items to review, tell the user before you
-  rely on the copy.
+- Read the copy and the report next to it (`...redacted.report.md`, labels only).
+- Exit status: 0 = clean; 3 = the copy was written but its check wants a look (the output
+  says CHECK) -- tell the user before you rely on it; 1 = a file failed and no copy was
+  written for it (the reason is printed; other files in the batch still run).
 - If the user wants to choose what to keep (e.g. keep names, drop SSNs), run
   `redact review "/path/to/file"` instead: a checklist opens on their screen, they untick
   what to keep, and the copy lands in `~/Redact/output/`. No answer in 2 minutes = redact

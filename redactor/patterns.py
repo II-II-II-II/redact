@@ -4,7 +4,7 @@ High precision by design. A 9-digit number is only a routing number if its check
 AND a word like "routing" is nearby; a 16-digit number is only a card if Luhn passes. The
 model layer is for everything that needs judgment.
 """
-import re
+import hashlib, re
 
 from stdnum import iban, luhn
 from stdnum.us import ein, rtn
@@ -18,6 +18,39 @@ def _ctx(text, start, words):
 
 def _ssn_ok(a, g, s):
     return a not in ("000", "666") and a[0] != "9" and g != "00" and s != "0000"
+
+
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BECH = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _base58check(s):
+    n = 0
+    for ch in s:
+        n = n * 58 + _B58.index(ch)
+    raw = n.to_bytes(25, "big") if n.bit_length() <= 200 else b""
+    return len(raw) == 25 and hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()[:4] == raw[-4:]
+
+
+def _bech32(s):
+    hrp, _, data = s.lower().rpartition("1")
+    if not hrp or len(data) < 6 or any(c not in _BECH for c in data):
+        return False
+    chk = 1
+    for v in [ord(x) >> 5 for x in hrp] + [0] + [ord(x) & 31 for x in hrp] + [_BECH.index(c) for c in data]:
+        top = chk >> 25; chk = (chk & 0x1ffffff) << 5 ^ v
+        for i, g in enumerate((0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)):
+            chk ^= g if (top >> i) & 1 else 0
+    return chk in (1, 0x2bc830a3)          # bech32 (segwit v0) or bech32m (taproot)
+
+
+def _vin_ok(v):
+    """North American VIN check digit (position 9)."""
+    tr = {**{str(i): i for i in range(10)}, **dict(zip("ABCDEFGH", range(1, 9))), **dict(zip("JKLMN", range(1, 6))),
+          "P": 7, "R": 9, **dict(zip("STUVWXYZ", range(2, 10)))}
+    w = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
+    total = sum(tr[c] * k for c, k in zip(v, w))
+    return v[8] == ("X" if total % 11 == 10 else str(total % 11))
 
 
 def find(text):
@@ -36,6 +69,11 @@ def find(text):
             add(m, "SSN")
         elif _ctx(text, m.start(), r"routing|aba|rtn|transit") and rtn.is_valid(m.group()):
             add(m, "ROUTING")
+    for m in re.finditer(r"(?<![\w-])\d(?:[ -]{1,3}\d){8}(?![\w-])", text):
+        d = re.sub(r"\D", "", m.group())
+        if re.search(r"\d {1,3}\d", m.group()) and _ctx(text, m.start(), r"ssn|social security|soc\.? sec|taxpayer id|\btin\b") \
+                and _ssn_ok(d[:3], d[3:5], d[5:]):
+            add(m, "SSN")   # comb boxes on forms: one digit per box
     for m in re.finditer(r"[Xx*•]{3}[- ]?[Xx*•]{2}[- ]?(\d{4})\b", text):
         add(m, "SSN")   # masked SSN: the last four still identify
     for m in re.finditer(r"(?:ending in|last (?:four|4)(?: digits)?:?)\s*(\d{4})\b", text, re.I):
@@ -62,7 +100,8 @@ def find(text):
     for m in re.finditer(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text):
         add(m, "EMAIL")
     for m in re.finditer(r"(?<![\w-])(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]?\d{3}[\s.-]\d{4}(?![\w-])", text):
-        add(m, "PHONE")
+        if m.group(1) not in ("800", "833", "844", "855", "866", "877", "888", "900"):
+            add(m, "PHONE")      # toll-free numbers belong to businesses; the model judges those
     for m in re.finditer(r"(?<![\w+])\+(?!1\b)\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}(?![\w.,-])", text):
         if len(re.sub(r"\D", "", m.group())) >= 9 and not re.search(r"\.\d{2}$", m.group()):
             add(m, "PHONE")   # international; not "+925.00" style amounts
@@ -78,6 +117,24 @@ def find(text):
         add(m, "MEDICAL_ID", 1)
     for m in re.finditer(r"(?:\bDL\b|driver'?s? licen[cs]e(?: (?:no|number|#))?|licen[cs]e (?:no|number|#)|passport(?: (?:no|number|#))?)[\s:#.]*([A-Z]{0,2}[\s-]?\d[A-Z0-9-]{4,14})", text, re.I):
         add(m, "ID_NUMBER", 1)
+
+    for m in re.finditer(r"\b[A-Z0-9]{17}\b", text):
+        v = m.group()
+        if re.search(r"\d", v) and re.search(r"[A-Z]", v) and (
+                (not re.search(r"[IOQ]", v) and _vin_ok(v)) or _ctx(text, m.start(), r"\bvin\b|vehicle id")):
+            add(m, "VEHICLE")   # with the label nearby, also VINs a scan misread (O for 0)
+    # Crypto wallets: they tie a person to their whole transaction history.
+    for m in re.finditer(r"\b0x[0-9a-fA-F]{40}\b(?![0-9a-fA-F])", text):
+        add(m, "ACCOUNT")
+    for m in re.finditer(r"\b(?:bc|tb|ltc)1[02-9ac-hj-np-z]{8,87}\b", text, re.I):
+        if _bech32(m.group()):
+            add(m, "ACCOUNT")
+    for m in re.finditer(r"(?<![\w])[13LM][1-9A-HJ-NP-Za-km-z]{25,34}(?![\w])", text):
+        try:
+            if _base58check(m.group()):
+                add(m, "ACCOUNT")
+        except ValueError:
+            pass
 
     # Keep the longest of overlapping hits.
     hits.sort(key=lambda h: (h[0], -(h[1] - h[0])))

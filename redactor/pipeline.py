@@ -6,7 +6,7 @@ Outputs (see config.py):
   ~/Redact/keys/<name>.<time>.key.json            label -> real value (0600): never share
 The file name is redacted too: "Margaret Thornbury W2.pdf" becomes "[PERSON_1] W2.redacted.pdf".
 """
-import hashlib, json, os, re, time
+import hashlib, json, os, re, shutil, tempfile, time
 
 from . import apply, config, detect, extract, llm, verify
 from .detect import norm
@@ -74,36 +74,48 @@ def _out_name(path, ents, out_dir):
 
 
 def finish(doc, ents, keep=(), out_dir=None, use_model=True, log=print):
-    """Write the copy for everything not in `keep` (labels), verify, fix, report."""
+    """Write the copy for everything not in `keep` (labels), verify, fix, report.
+
+    The copy is built in the private work folder and moved into the output folder only when
+    it is finished and checked: a crash never leaves a half-redacted file where copies that
+    are safe to share are expected."""
     config.ensure_dirs()
     out_dir = out_dir or config.OUTPUT
+    os.makedirs(out_dir, exist_ok=True)
     keep = set(keep)
     chosen = [e for e in ents if e.label not in keep]
     kept = [e for e in ents if e.label in keep]
     kept_values = [v for e in kept for v in e.values]
-    out = _out_name(doc.path, chosen, out_dir)
-    t = time.time()
-    apply.write(doc, chosen, out)
-    log(f"  wrote {os.path.basename(out)} in {time.time() - t:.1f}s")
-    added = []
-    for rnd in (1, 2):
-        res = verify.check(out, chosen, kept_values, use_model=use_model, log=log)
-        log(f"  check {rnd}: {len(res['leaks'])} leaks, {len(res['suspects'])} new suspects, {len(res['hidden'])} hidden-data issues")
-        if not res["suspects"] or rnd == 2:
-            break
-        n = {}
-        for e in chosen:
-            n[e.category] = max(n.get(e.category, 0), int(e.label.rsplit("_", 1)[1]))
-        for sp in res["suspects"]:
-            cat = sp["category"] if sp["category"] in config.CATEGORIES else "OTHER"
-            n[cat] = n.get(cat, 0) + 1
-            e = Entity(f"{cat}_{n[cat]}", cat, [sp["text"]], 1, [f"second check ({sp['by']})"], [sp["where"]])
-            chosen.append(e); added.append(e)
-        apply.write(doc, chosen, out + ".tmp" + os.path.splitext(out)[1])
-        os.replace(out + ".tmp" + os.path.splitext(out)[1], out)
-    key = _write_key(doc, chosen, kept, out)
-    report = _write_report(doc, chosen, kept, added, res, out)
-    return {"output": out, "key": key, "report": report, "check": res, "entities": chosen, "kept": kept}
+    final = _out_name(doc.path, chosen, out_dir)
+    work = tempfile.mkdtemp(prefix="out-", dir=config.WORK)
+    try:
+        out = os.path.join(work, os.path.basename(final))
+        t = time.time()
+        apply.write(doc, chosen, out)
+        log(f"  wrote {os.path.basename(final)} in {time.time() - t:.1f}s")
+        added = []
+        for rnd in (1, 2):
+            res = verify.check(out, chosen, kept_values, use_model=use_model, log=log)
+            log(f"  check {rnd}: {len(res['leaks'])} leaks, {len(res['suspects'])} new suspects, {len(res['hidden'])} hidden-data issues")
+            if not res["suspects"] or rnd == 2:
+                break
+            n = {}
+            for e in chosen:
+                n[e.category] = max(n.get(e.category, 0), int(e.label.rsplit("_", 1)[1]))
+            for sp in res["suspects"]:
+                cat = sp["category"] if sp["category"] in config.CATEGORIES else "OTHER"
+                n[cat] = n.get(cat, 0) + 1
+                e = Entity(f"{cat}_{n[cat]}", cat, [sp["text"]], 1, [f"second check ({sp['by']})"], [sp["where"]])
+                chosen.append(e); added.append(e)
+            apply.write(doc, chosen, out)
+        if res is not None and added:
+            final = _out_name(doc.path, chosen, out_dir)   # the second check may have found a name the file name holds
+        shutil.move(out, final)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    key = _write_key(doc, chosen, kept, final)
+    report = _write_report(doc, chosen, kept, added, res, final)
+    return {"output": final, "key": key, "report": report, "check": res, "entities": chosen, "kept": kept}
 
 
 def _write_key(doc, chosen, kept, out):
@@ -121,6 +133,9 @@ def _write_key(doc, chosen, kept, out):
 
 
 def _write_report(doc, chosen, kept, added, res, out):
+    # Locations can hold personal data too (a sheet or column named after someone).
+    m = detect.Matcher([e for e in chosen if e.values])
+    safe = lambda w: apply.replace_text(w, m)
     lines = [f"# Redaction report: {os.path.basename(out)}", "",
              f"Made {time.strftime('%Y-%m-%d %H:%M')} on this Mac by the local redactor (Qwen4 + GLiNER + patterns).",
              "Labels are consistent: the same label always means the same person or value.", ""]
@@ -131,7 +146,7 @@ def _write_report(doc, chosen, kept, added, res, out):
     lines.append("|---|---|---:|---|---|")
     for cat in config.CATEGORIES:
         for e in by_cat.get(cat, []):
-            lines.append(f"| {e.label} | {config.CATEGORIES[cat]} | {e.count} | {', '.join(e.sources)} | {', '.join(e.where[:3])} |")
+            lines.append(f"| {e.label} | {config.CATEGORIES[cat]} | {e.count} | {', '.join(e.sources)} | {safe(', '.join(e.where[:3]))} |")
     if kept:
         lines += ["", "Kept on request (not redacted): " + ", ".join(
             f"{sum(1 for e in kept if e.category == c)} {c.lower().replace('_', ' ')}" for c in sorted({e.category for e in kept}))]
@@ -139,14 +154,14 @@ def _write_report(doc, chosen, kept, added, res, out):
         lines += ["", f"The second check found {len(added)} more item(s), now redacted: " + ", ".join(e.label for e in added)]
     lines += ["", "## Check of the finished file"]
     if res["leaks"]:
-        lines.append(f"- **{len(res['leaks'])} removed value(s) still visible**: " + "; ".join(f"{l['label']} ({l['where']})" for l in res["leaks"][:10]))
+        lines.append(f"- **{len(res['leaks'])} removed value(s) still visible**: " + "; ".join(f"{l['label']} ({safe(l['where'])})" for l in res["leaks"][:10]))
     else:
         lines.append("- None of the removed values appear anywhere in the file, including hidden parts.")
     if res["suspects"]:
-        lines.append(f"- {len(res['suspects'])} possible item(s) still to look at: " + "; ".join(f"{s['category']} ({s['where']})" for s in res["suspects"][:10]))
+        lines.append(f"- {len(res['suspects'])} possible item(s) still to look at: " + "; ".join(f"{s['category']} ({safe(s['where'])})" for s in res["suspects"][:10]))
     lines += [f"- {h}" for h in res["hidden"]] or ["- Hidden data removed: metadata, authors, comments, tracked changes, attachments, EXIF/GPS."]
     if doc.warnings:
-        lines += ["", "## Notes"] + [f"- {w}" for w in doc.warnings]
+        lines += ["", "## Notes"] + [f"- {safe(w)}" for w in dict.fromkeys(doc.warnings)]
     lines += ["", "No redaction tool is perfect. Skim the copy before sharing anything highly sensitive."]
     path = os.path.splitext(out)[0] + ".report.md"
     open(path, "w").write("\n".join(lines) + "\n")

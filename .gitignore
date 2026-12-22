@@ -1,5 +1,6 @@
-.venv/
+.venv
 __pycache__/
 *.pyc
 .DS_Store
 tests/corpus/
+tests/attacks/.venv/
