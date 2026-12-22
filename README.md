@@ -194,7 +194,22 @@ The attacks:
 Both suites also run on real layouts: the IRS forms W-2, W-9, 1040, 1095-A, 1099-NEC,
 1099-DA and 8949, filled with fake data (fillable, flattened and scanned); public sample
 policies, statements, EOBs and a crypto tax report; and synthetic insurance and tax
-documents from Gretel's `synthetic_pii_finance_multilingual` dataset.
+documents from Gretel's `synthetic_pii_finance_multilingual` dataset (Apache-2.0).
+
+Results on 2026-12-22 (M1 Max, Qwen4-35B-A3B), before and after the review that added the
+attack suite:
+
+| | Before | Now |
+|---|---|---|
+| Attack suite | 11 of 31 leaked, 1 crashed | 1 of 32 leaked: a comb-box number with no label (see Limits) |
+| Real layouts (43 documents) | 16 leaked, 1 crashed; all 14 fillable or flattened IRS forms leaked every value | none leaked, none crashed |
+| `tests/run.sh` corpus | no leaks | no leaks |
+
+One synthetic document labels an insurer's 1-800 number as personal; the redactor leaves
+business toll-free numbers to the model's judgment, and the model kept it. Two things were
+removed that a person would keep: a lender's name on an auto policy, and a doctor's sentence
+clearing a child for sports, which the model counted as health information. Time per
+document: 20-90 s for text PDFs and Office files, 50-150 s for scans.
 
 ## Limits
 
