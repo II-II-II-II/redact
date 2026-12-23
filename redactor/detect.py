@@ -140,19 +140,32 @@ def variant_regex(cat, v):
                 body = f"(?:{sep.join(map(re.escape, lead))}{sep})?" + body     # also without its letter
             if trail:
                 body += f"(?:{sep}{sep.join(map(re.escape, trail))})?"
-            return f"(?<![0-9A-Za-z])(?i:{body})(?![0-9A-Za-z])"
+            edge = "[0-9]" if len(d) > 5 else "[0-9A-Za-z]"
+            return f"(?<!{edge})(?i:{body})(?!{edge})"
         if len(d) >= 4:
             # Short numbers (an account's last four) only as written, with at most a space or
             # dash between digits: "33.77" or "12/34" are amounts and dates, not "3377".
             sep = r"[\s.\-()/]{0,2}" if len(d) > 5 else r"[ \-]?"
             body = sep.join(d)
             pre = r"(?:\+?1[\s.\-]?)?\(?" if cat == "PHONE" else ""
-            return f"(?<![0-9A-Za-z]){pre}{body}(?![0-9A-Za-z])"
+            # OCR can glue a label to a number ("DOB11/02/1981"): a long one only has to
+            # stand apart from other digits.
+            edge = "[0-9]" if len(d) > 5 else "[0-9A-Za-z]"
+            return f"(?<!{edge}){pre}{body}(?!{edge})"
     toks = [t for t in re.split(r"[\s,]+", v) if t]
     # OCR can lose the space between two words ("7720Quillmont Drive"): make it optional.
     body = r"[\s,]*".join(map(_chars, toks))
-    edge_l = r"(?<![0-9A-Za-z])" if re.match(r"\w", toks[0]) else ""
-    edge_r = r"(?![0-9A-Za-z])" if re.search(r"\w$", toks[-1]) else ""
+    # A value that starts or ends with a digit, or one digit-heavy token (a date, an ID like
+    # "XKZ884213977"), only has to stand apart from other digits there: OCR glues labels on
+    # ("DOB11/02/1981", "MemberXKZ884213977"). So may a name of two or more words at its
+    # start ("PatientRosalind K. Achterberg"). Single words keep whole-word edges ("Ann" is
+    # not in "Joann").
+    idlike = len(toks) == 1 and sum(c.isdigit() for c in toks[0]) >= 4
+    several = len(toks) >= 2 and len(v) >= 8
+    edge_l = ((r"(?<![0-9])" if toks[0][0].isdigit() or idlike or several else r"(?<![0-9A-Za-z])")
+              if re.match(r"\w", toks[0]) else "")
+    edge_r = ((r"(?![0-9])" if toks[-1][-1].isdigit() or idlike else r"(?![0-9A-Za-z])")
+              if re.search(r"\w$", toks[-1]) else "")
     if cat == "PERSON" and len(toks) == 1:
         # one-word names are case-sensitive (so "Will" doesn't eat "will"), plus ALL CAPS
         alt = _chars(toks[0].upper())

@@ -54,22 +54,23 @@ def _vin_ok(v):
 
 
 def find(text):
-    """[(start, end, category, matched_text)], non-overlapping, longest first."""
+    """[(start, end, category, matched_text)], non-overlapping, longest first. Numbers only
+    have to stand apart from other digits: OCR can glue a label to one ("SSN457-82-1093")."""
     hits = []
     add = lambda m, cat, g=0: hits.append((m.start(g), m.end(g), cat, m.group(g)))
 
-    for m in re.finditer(r"(?<![\w-])(\d{3})[- ](\d{2})[- ](\d{4})(?![\w-])", text):
+    for m in re.finditer(r"(?<![\d-])(\d{3})[- ](\d{2})[- ](\d{4})(?![\d-])", text):
         a, g, s = m.groups()
         if _ssn_ok(a, g, s):
             add(m, "SSN")
         elif a[0] == "9" and g[0] in "78":
             add(m, "TAX_ID")   # ITIN
-    for m in re.finditer(r"(?<![\w-])\d{9}(?![\w-])", text):
+    for m in re.finditer(r"(?<![\d-])\d{9}(?![\d-])", text):
         if _ctx(text, m.start(), r"ssn|social security|soc\.? sec") and _ssn_ok(m.group()[:3], m.group()[3:5], m.group()[5:]):
             add(m, "SSN")
         elif _ctx(text, m.start(), r"routing|aba|rtn|transit") and rtn.is_valid(m.group()):
             add(m, "ROUTING")
-    for m in re.finditer(r"(?<![\w-])\d(?:[ -]{1,3}\d){8}(?![\w-])", text):
+    for m in re.finditer(r"(?<![\d-])\d(?:[ -]{1,3}\d){8}(?![\d-])", text):
         d = re.sub(r"\D", "", m.group())
         if re.search(r"\d {1,3}\d", m.group()) and _ctx(text, m.start(), r"ssn|social security|soc\.? sec|taxpayer id|\btin\b") \
                 and _ssn_ok(d[:3], d[3:5], d[5:]):
@@ -82,7 +83,7 @@ def find(text):
                "ACCOUNT" if _ctx(text, m.start() + 1, r"account|acct") else None)
         if cat:
             add(m, cat, 1)
-    for m in re.finditer(r"(?<![\w-])\d{2}-\d{7}(?![\w-])", text):
+    for m in re.finditer(r"(?<![\d-])\d{2}-\d{7}(?![\d-])", text):
         if ein.is_valid(m.group()) or _ctx(text, m.start(), r"\bein\b|employer id|tax id|tin\b"):
             add(m, "TAX_ID")
     for m in re.finditer(r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])", text):
@@ -92,14 +93,14 @@ def find(text):
     for m in re.finditer(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b", text):
         if iban.is_valid(m.group()):
             add(m, "ACCOUNT")
-    for m in re.finditer(r"(?<![\w.-])(?:\d[ -]?){5,16}\d(?![\w-])", text):
+    for m in re.finditer(r"(?<![\d.-])(?:\d[ -]?){5,16}\d(?![\d-])", text):
         if re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?|\d{2}-\d{2}-\d{2,4}", m.group()):
             continue   # a date ("Account closed 2024-08"), not an account number
         if _ctx(text, m.start(), r"account|acct|a/c|acc(?:t)?\.? ?(?:no|#)|member|policy|loan|contract no"):
             add(m, "ACCOUNT")
     for m in re.finditer(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", text):
         add(m, "EMAIL")
-    for m in re.finditer(r"(?<![\w-])(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]?\d{3}[\s.-]\d{4}(?![\w-])", text):
+    for m in re.finditer(r"(?<![\d-])(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]?\d{3}[\s.-]\d{4}(?![\d-])", text):
         if m.group(1) not in ("800", "833", "844", "855", "866", "877", "888", "900"):
             add(m, "PHONE")      # toll-free numbers belong to businesses; the model judges those
     for m in re.finditer(r"(?<![\w+])\+(?!1\b)\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}(?![\w.,-])", text):
