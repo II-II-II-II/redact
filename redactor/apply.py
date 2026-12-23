@@ -26,7 +26,11 @@ from PIL import Image, ImageDraw, ImageFont
 from .detect import NUMERIC, Matcher
 from .extract import PACKAGES, RAW_FLAGS, image_frames, open_pdf, set_key
 
-FONT = next((f for f in ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc")
+# For labels drawn on pictures: a system sans-serif if there is one, else Pillow's own.
+FONT = next((f for f in ("/System/Library/Fonts/Supplemental/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc",
+                         os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "arial.ttf"),
+                         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
              if os.path.exists(f)), None)
 
 
@@ -154,6 +158,7 @@ def _pdf(doc, m, visuals, out):
     except Exception:
         pass
     pdf.save(out, garbage=4, deflate=True, clean=True, encryption=pymupdf.PDF_ENCRYPT_NONE)
+    pdf.close()
 
 
 def _scrub(pdf):
@@ -305,7 +310,7 @@ def _strip_marked_content(pdf, page):
 # ---------------- images ----------------
 
 def _font(size):
-    return ImageFont.truetype(FONT, max(8, int(size))) if FONT else ImageFont.load_default()
+    return ImageFont.truetype(FONT, max(8, int(size))) if FONT else ImageFont.load_default(size=max(8, int(size)))
 
 
 def _paint(im, boxes_labels):

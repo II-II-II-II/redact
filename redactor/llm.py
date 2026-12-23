@@ -3,7 +3,7 @@ personal, which spellings are the same person, which organizations identify some
 what is in a picture. Replies are constrained to a JSON schema by llama.cpp's grammar."""
 import base64, json, os, re, subprocess, time, urllib.request
 
-from . import config
+from . import config, plat
 
 CATS = [c for c in config.CATEGORIES if c not in config.VISUAL]
 
@@ -21,9 +21,16 @@ def ensure_server():
         return
     if os.environ.get("REDACT_LLM_URL"):
         raise RuntimeError(f"no model server answering at {config.LLAMA} (REDACT_LLM_URL)")
-    r = subprocess.run([config.SERVER_SH, "start"], capture_output=True, text=True, timeout=420)
-    if r.returncode != 0:
-        raise RuntimeError("the local model would not start:\n" + r.stderr[-600:])
+    if config.SERVER_SH:        # your own start script (REDACT_SERVER_SH)
+        r = plat.run([config.SERVER_SH, "start"], capture_output=True, text=True, timeout=420)
+        if r.returncode != 0:
+            raise RuntimeError("the local model would not start:\n" + r.stderr[-600:])
+        return
+    from . import server
+    try:
+        server.start(log=lambda m: None)
+    except RuntimeError as e:
+        raise RuntimeError(f"the local model would not start:\n{e}") from None
 
 
 def chat(messages, schema=None, max_tokens=4096, think=False, temperature=0.0):

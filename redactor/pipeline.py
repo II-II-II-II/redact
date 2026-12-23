@@ -127,7 +127,7 @@ def _write_key(doc, chosen, kept, out):
             "entities": [{"label": e.label, "category": e.category, "values": e.values} for e in chosen],
             "kept": [{"category": e.category, "values": e.values} for e in kept]}
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return path
 
@@ -137,7 +137,7 @@ def _write_report(doc, chosen, kept, added, res, out):
     m = detect.Matcher([e for e in chosen if e.values])
     safe = lambda w: apply.replace_text(w, m)
     lines = [f"# Redaction report: {os.path.basename(out)}", "",
-             f"Made {time.strftime('%Y-%m-%d %H:%M')} on this Mac by the local redactor (Qwen4 + GLiNER + patterns).",
+             f"Made {time.strftime('%Y-%m-%d %H:%M')} on this computer by the local redactor (Qwen4 + GLiNER + patterns).",
              "Labels are consistent: the same label always means the same person or value.", ""]
     by_cat = {}
     for e in chosen:
@@ -164,13 +164,15 @@ def _write_report(doc, chosen, kept, added, res, out):
         lines += ["", "## Notes"] + [f"- {safe(w)}" for w in dict.fromkeys(doc.warnings)]
     lines += ["", "No redaction tool is perfect. Skim the copy before sharing anything highly sensitive."]
     path = os.path.splitext(out)[0] + ".report.md"
-    open(path, "w").write("\n".join(lines) + "\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
     return path
 
 
 def restore(text, key_path):
     """Put real values back into text that uses this file's labels (e.g. an AI's answer)."""
-    data = json.load(open(key_path))
+    with open(key_path, encoding="utf-8") as f:
+        data = json.load(f)
     table = {e["label"]: e["values"][0] for e in data["entities"] if e["values"]}
     return re.sub(r"\[([A-Z_]+_\d+)\]", lambda mm: table.get(mm.group(1), mm.group(0)), text)
 
@@ -180,7 +182,8 @@ def find_key(redacted_path):
     best = None
     for f in sorted(os.listdir(config.KEYS), reverse=True):
         if f.endswith(".key.json"):
-            d = json.load(open(os.path.join(config.KEYS, f)))
+            with open(os.path.join(config.KEYS, f), encoding="utf-8") as fh:
+                d = json.load(fh)
             if d.get("output_sha256") == h:
                 return os.path.join(config.KEYS, f)
             if d.get("output") == ap and best is None:

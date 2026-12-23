@@ -7,7 +7,8 @@ TRUTH.json: {"secrets": [...], "keep": [...]}. Shares no code with the redactor.
   raw       the file's bytes (latin-1, UTF-16, hex), incl. old revisions
   objects   every PDF object and string (pikepdf), decoded streams, JS, forms, struct tree
   text      pdfminer.six and pypdf text extraction (no clipping, all content)
-  ocr       tesseract + Apple Vision on rendered pages
+  ocr       tesseract + a second engine (Apple Vision on macOS, RapidOCR elsewhere) on
+            rendered pages
   lift      PDF with all drawn shapes removed, invisible/white text made black, clips and
             page boxes removed, layers forced on -> rendered -> OCR
   images    every embedded image extracted raw and OCR'd (an image only covered, not changed)
@@ -19,8 +20,21 @@ import html, io, json, os, re, subprocess, sys, tempfile, unicodedata, zipfile
 from rapidfuzz import fuzz
 
 VISION_PY = os.environ.get("FORENSIC_VISION_PY", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".venv", "bin", "python"))
-TESSERACT = __import__("shutil").which("tesseract")
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _tesseract():
+    p = os.environ.get("FORENSIC_TESSERACT") or __import__("shutil").which("tesseract")
+    if not p and os.name == "nt":
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+            c = os.path.join(base or "", "Tesseract-OCR", "tesseract.exe")
+            if base and os.path.isfile(c):
+                return c
+    return p
+
+
+TESSERACT = _tesseract()
+_RAPID = None
 
 
 def nrm(s):
@@ -108,21 +122,34 @@ class Finder:
 
 
 def ocr_images(paths):
-    """{path: text} from tesseract and Vision (joined)."""
+    """{path: text} from tesseract and a second engine (joined): Apple Vision on macOS,
+    RapidOCR elsewhere."""
+    global _RAPID
     out = {p: "" for p in paths}
-    for p in paths if TESSERACT else []:          # a second, independent OCR engine when installed
+    for p in paths if TESSERACT else []:          # an engine the redactor doesn't use
         try:
-            r = subprocess.run([TESSERACT, p, "stdout", "--psm", "3"], capture_output=True, text=True, timeout=120)
+            r = subprocess.run([TESSERACT, p, "stdout", "--psm", "3"], capture_output=True, text=True, timeout=120,
+                               encoding="utf-8", errors="replace")
             out[p] += r.stdout + "\n"
         except Exception as e:
             out[p] += f"[tesseract failed {e}]\n"
-    if paths:
+    if paths and sys.platform == "darwin" and os.path.exists(VISION_PY):
         r = subprocess.run([VISION_PY, "-I", os.path.join(HERE, "vision_ocr.py"), *paths], capture_output=True, text=True, timeout=600)
         for line in r.stdout.splitlines():
             try:
                 d = json.loads(line); out[d["path"]] += d["text"]
             except Exception:
                 pass
+    elif paths:
+        try:
+            if _RAPID is None:
+                import logging; logging.getLogger("RapidOCR").setLevel(logging.ERROR)
+                from rapidocr import RapidOCR
+                _RAPID = RapidOCR(params={"Global.log_level": "error", "Global.text_score": 0.0})
+            for p in paths:
+                out[p] += "\n".join(_RAPID(p).txts or ()) + "\n"
+        except ImportError:
+            pass
     return out
 
 

@@ -1,16 +1,36 @@
-"""Set up ~/Redact, the folder watcher (a LaunchAgent) and the Finder Quick Action."""
-import json, os, plistlib, shutil, subprocess, uuid
+"""Set up ~/Redact and the ways in: the `redact` command, the folder watcher and the
+right-click menu. Per platform:
 
-from . import config
+  macOS    a LaunchAgent that runs on every change to input/; a Finder Quick Action
+  Linux    see install_linux.py: a systemd user service (or desktop autostart); menus for
+           GNOME Files, Dolphin, Nemo and Caja, and "Open With"
+  Windows  see install_windows.py: a watcher started at sign-in; a File Explorer menu entry
+"""
+import json, os, plistlib, shutil, subprocess, sys, uuid
+
+from . import config, plat
 
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-WRAPPER = os.path.join(HERE, "redact")
+WRAPPER = os.path.join(HERE, "redact")          # the shell wrapper (macOS, Linux)
 LABEL = "local.redact.watch"
 AGENT = os.path.expanduser(f"~/Library/LaunchAgents/{LABEL}.plist")
 WORKFLOW = os.path.expanduser("~/Library/Services/Redact.workflow")
 LINK = os.path.expanduser("~/.local/bin/redact")
 
-README = f"""Redact -- remove personal information from documents, on this Mac only.
+MENU = {
+    "mac": "Anywhere in Finder: right-click a file > Quick Actions > Redact.",
+    "linux": "In the file manager: right-click a file > Scripts > Redact (GNOME Files, Caja), or\n"
+             "Redact (Dolphin, Nemo), or Open With > Redact.",
+    "win": "In File Explorer: right-click a file > Redact (Windows 11: Show more options first).",
+}
+
+
+def platform_key():
+    return "mac" if plat.MAC else "win" if plat.WIN else "linux"
+
+
+def readme():
+    return f"""Redact -- remove personal information from documents, on this computer only.
 
 Drop a file into  input/  -> a checklist pops up (everything selected = redact all;
 deselect what to keep; no answer in {config.DIALOG_TIMEOUT // 60} min = redact all). Then:
@@ -18,8 +38,7 @@ deselect what to keep; no answer in {config.DIALOG_TIMEOUT // 60} min = redact a
   originals/  your original, moved here.
   keys/       which label is which real value. PRIVATE: never share these.
 
-Anywhere in Finder: right-click a file > Quick Actions > Redact. Same thing; the copy
-lands in output/ and Finder shows it.
+{MENU[platform_key()]} Same thing; the copy lands in output/ and the folder opens.
 
 In a terminal:   redact scan FILE | redact auto FILE | redact restore ANSWER.txt --doc COPY
 Chat with the local agent about it: open OpenClaude in this folder.
@@ -31,6 +50,7 @@ back into real names: redact restore answer.txt --doc output/<copy>.
 Supported: PDF (text or scanned), Word .docx, Excel .xlsx, CSV/TSV, JPG/PNG/HEIC/TIFF.
 Code: {HERE}
 """
+
 
 AGENT_MD = """# Redaction workspace
 
@@ -63,6 +83,56 @@ MEDICAL_ID HEALTH ORG IP URL VEHICLE OTHER SIGNATURE PHOTO.
 Folders: input/ (drop zone), output/ (safe copies), originals/, keys/ (private).
 """
 
+
+def _common():
+    """The folders and the files every platform gets."""
+    config.ensure_dirs()
+    for d in (config.INPUT, config.ORIGINALS):
+        os.chmod(d, 0o700)
+    with open(os.path.join(config.HOME, "README.txt"), "w", encoding="utf-8") as f:
+        f.write(readme())
+    with open(os.path.join(config.HOME, "CLAUDE.md"), "w", encoding="utf-8") as f:
+        f.write(AGENT_MD)
+    os.makedirs(os.path.join(config.HOME, ".openclaude"), exist_ok=True)
+    with open(os.path.join(config.HOME, ".openclaude", "settings.json"), "w", encoding="utf-8") as f:
+        json.dump({"permissions": {"allow": ["Bash(redact scan:*)", "Bash(redact apply:*)", "Bash(redact auto:*)",
+                                             "Bash(redact restore:*)", "Bash(ls:*)"],
+                                   "deny": ["Read(./keys/**)", "Edit(./keys/**)", "Write(./keys/**)"]}}, f, indent=2)
+
+
+def link_command():
+    """~/.local/bin/redact -> the shell wrapper (macOS, Linux)."""
+    os.makedirs(os.path.dirname(LINK), exist_ok=True)
+    if os.path.islink(LINK) or os.path.exists(LINK):
+        os.remove(LINK)
+    os.symlink(WRAPPER, LINK)
+
+
+def install():
+    _common()
+    if plat.WIN:
+        from . import install_windows
+        install_windows.install()
+    elif plat.MAC:
+        _install_mac()
+    else:
+        from . import install_linux
+        install_linux.install()
+
+
+def uninstall():
+    if plat.WIN:
+        from . import install_windows
+        install_windows.uninstall()
+    elif plat.MAC:
+        _uninstall_mac()
+    else:
+        from . import install_linux
+        install_linux.uninstall()
+    print(f"Your files in {config.HOME} are untouched.")
+
+
+# ---------------- macOS ----------------
 
 def _workflow():
     cmd = f'"{WRAPPER}" review "$@" >> "{config.LOGS}/quick-action.log" 2>&1'
@@ -108,27 +178,14 @@ def _workflow():
         plistlib.dump(info, f)
 
 
-def install():
+def _install_mac():
     home = os.path.expanduser("~")
     for d in ("Documents", "Desktop", "Downloads", "Library/Mobile Documents"):
         if (HERE + "/").startswith(os.path.join(home, d) + "/"):
             print(f"warning: the code is in ~/{d}, which macOS hides from background agents, so the\n"
                   f"folder watcher will fail. Move the checkout (e.g. to ~/.local/share/redact) and run\n"
                   f"install again.")
-    config.ensure_dirs()
-    for d in (config.INPUT, config.ORIGINALS):
-        os.chmod(d, 0o700)
-    open(os.path.join(config.HOME, "README.txt"), "w").write(README)
-    open(os.path.join(config.HOME, "CLAUDE.md"), "w").write(AGENT_MD)
-    os.makedirs(os.path.join(config.HOME, ".openclaude"), exist_ok=True)
-    json.dump({"permissions": {"allow": ["Bash(redact scan:*)", "Bash(redact apply:*)", "Bash(redact auto:*)",
-                                         "Bash(redact restore:*)", "Bash(ls:*)"],
-                               "deny": ["Read(./keys/**)", "Edit(./keys/**)", "Write(./keys/**)"]}},
-              open(os.path.join(config.HOME, ".openclaude", "settings.json"), "w"), indent=2)
-    os.makedirs(os.path.dirname(LINK), exist_ok=True)
-    if os.path.islink(LINK) or os.path.exists(LINK):
-        os.remove(LINK)
-    os.symlink(WRAPPER, LINK)
+    link_command()
     plist = {"Label": LABEL, "ProgramArguments": [WRAPPER, "watch"], "WatchPaths": [config.INPUT],
              "RunAtLoad": True, "ProcessType": "Interactive",
              "AbandonProcessGroup": True,   # a model server the watcher starts must outlive it
@@ -151,11 +208,11 @@ def install():
           f"  command:       {LINK}\n  folder watch:  {AGENT}\n  Finder:        right-click > Quick Actions > Redact ({WORKFLOW})")
 
 
-def uninstall():
+def _uninstall_mac():
     subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
     for p in (AGENT, LINK):
         if os.path.lexists(p):
             os.remove(p)
     shutil.rmtree(WORKFLOW, ignore_errors=True)
     subprocess.run(["/System/Library/CoreServices/pbs", "-update"], capture_output=True)
-    print(f"Removed the folder watcher, Quick Action and command. Your files in {config.HOME} are untouched.")
+    print("Removed the folder watcher, Quick Action and command.")

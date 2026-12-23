@@ -95,7 +95,8 @@ def _check_pdf(path, m, res):
     """The file's own structure, beyond what a reader shows: strings in any object, text left
     in content streams, and the parts that should be gone."""
     from .apply import _decode_pdf_string, _pdf_strings
-    pdf = pymupdf.open(path)
+    with open(path, "rb") as f:
+        pdf = pymupdf.open("pdf", f.read())
     if any(v for k, v in (pdf.metadata or {}).items() if k not in ("format", "encryption", "producer", "creator", "creationDate", "modDate")):
         res["hidden"].append("PDF metadata not empty")
     if pdf.embfile_count():
@@ -143,7 +144,8 @@ def check(out_path, ents, kept_values=(), use_model=True, log=lambda *a: None):
         _check_pdf(out_path, m, res)
     if out.fmt == "image" and not out_path.lower().endswith((".heic", ".heif")):
         # Privacy tags only: a TIFF always carries size and compression tags.
-        exif = Image.open(out_path).getexif()
+        with Image.open(out_path) as im:
+            exif = im.getexif()
         if any(t in exif for t in (0x010F, 0x0110, 0x013B, 0x8825, 0x9003, 0x010E, 0x8298, 0x9C9D, 0xA430, 0xA431, 0x0131)):
             res["hidden"].append("EXIF metadata still present")
     if use_model:

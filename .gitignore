@@ -4,3 +4,6 @@ __pycache__/
 .DS_Store
 tests/corpus/
 tests/attacks/.venv/
+vendor/
+*.egg-info/
+build/

@@ -3,13 +3,16 @@
 then read each output with independent readers (not the redactor's own extractors) and
 compare against truth.json.
 
-    ./tests/run.sh                    # all documents
+    ./tests/run.sh                    # all documents (Windows: python tests\e2e.py)
     ./tests/run.sh letter.docx w2_2025.pdf
 
 Needs the local model (started if it isn't running). Exit code 1 on any leak or
 over-redaction."""
 import json, os, re, subprocess, sys, tempfile, time, zipfile
 
+for k, v in (("HF_HUB_OFFLINE", "1"), ("TRANSFORMERS_OFFLINE", "1"), ("HF_HUB_DISABLE_TELEMETRY", "1"),
+             ("TOKENIZERS_PARALLELISM", "false")):
+    os.environ.setdefault(k, v)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPUS = os.path.join(ROOT, "tests", "corpus")
 TMP = tempfile.mkdtemp(prefix="redact-e2e-")
@@ -23,7 +26,7 @@ from redactor import pipeline, config, ocr   # noqa: E402  (after REDACT_HOME is
 import pymupdf                                 # noqa: E402
 from PIL import Image                          # noqa: E402
 
-truth = json.load(open(os.path.join(CORPUS, "truth.json")))
+truth = json.load(open(os.path.join(CORPUS, "truth.json"), encoding="utf-8"))
 files = sys.argv[1:] or list(truth)
 book = pipeline.LabelBook()
 
@@ -43,10 +46,10 @@ def independent_text(path):
             parts = [z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith((".xml", ".rels"))]
         return "\n".join(re.sub(r"<[^>]+>", " ", x) + " " + " ".join(re.findall(r'="([^"]*)"', x)) for x in parts)
     if ext in (".csv", ".tsv"):
-        return open(path, errors="replace").read()
+        return open(path, encoding="utf-8", errors="replace").read()
     if ext in (".jpg", ".jpeg", ".png"):
         return "\n".join(l.text for l in ocr.read(path)) + "\nEXIF:" + str(dict(Image.open(path).getexif()))
-    return open(path, errors="replace").read()
+    return open(path, encoding="utf-8", errors="replace").read()
 
 
 def present(v, text):

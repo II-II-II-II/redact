@@ -1,7 +1,8 @@
 """Read any supported file into Units (see model.py).
 
 The goal is that nothing the file holds is out of the detectors' sight:
-  PDF     every page is read twice: its text layer and Apple Vision OCR of the rendered page.
+  PDF     every page is read twice: its text layer and OCR of the rendered page (Apple Vision
+          on macOS, RapidOCR elsewhere; see ocr.py).
           OCR joins in when it sees text the layer lacks (scans, text drawn as shapes, fonts
           whose characters don't decode). Hidden layers are switched on and crop boxes widened
           to the whole page while reading, so text outside the visible area is read too.
@@ -51,13 +52,13 @@ def read(path):
 _TMP = None
 
 
-def _tmp_png(im):
+def _tmp_png(im, dpi=None):
     global _TMP
     if _TMP is None:
         _TMP = tempfile.mkdtemp(prefix="redact-")          # 0700
         atexit.register(shutil.rmtree, _TMP, True)
     fd, p = tempfile.mkstemp(suffix=".png", dir=_TMP); os.close(fd)
-    im.save(p)
+    im.save(p, dpi=(dpi, dpi)) if dpi else im.save(p)
     return p
 
 
@@ -103,7 +104,8 @@ def open_pdf(path):
     """Open a PDF the way the redactor reads and writes it: hidden layers on, every crop box
     widened to the media box. Returns (doc, crops, hidden): the original crop boxes and the
     layers that were off, for the writer to put back."""
-    pdf = pymupdf.open(path)
+    with open(path, "rb") as f:     # from memory: Windows can't move a file that is still open
+        pdf = pymupdf.open("pdf", f.read())
     if pdf.needs_pass:
         raise ValueError("the PDF is password-protected; remove the password first")
     if pdf.is_pdf:
@@ -157,7 +159,7 @@ def _pdf(doc):
         img_area = sum(r.get_area() for img in page.get_images(full=True)
                        for r in page.get_image_rects(img[0])) / max(page.rect.get_area(), 1)
         pix = page.get_pixmap(dpi=OCR_DPI)
-        op = OcrPage(_tmp_png(Image.frombytes("RGB", (pix.width, pix.height), pix.samples)), (pix.width, pix.height))
+        op = OcrPage(_tmp_png(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), OCR_DPI), (pix.width, pix.height))
         if len(text.strip()) < 25 and op.text.strip():
             doc.units.append(Unit(f"p{i}", op.text, f"page {i + 1} (scanned)", "ocr", ref=op))
             if text.strip():
@@ -179,6 +181,7 @@ def _pdf(doc):
                 doc.units.append(Unit(f"p{i}a{a.xref}", c, f"page {i + 1} comment", "meta"))
     if pdf.embfile_count():
         doc.warnings.append(f"{pdf.embfile_count()} attached file(s) inside the PDF will be removed")
+    pdf.close()
 
 
 # ---------------- images ----------------
@@ -186,15 +189,23 @@ def _pdf(doc):
 def image_frames(path):
     """The pages of an image file, upright (EXIF orientation applied). Only TIFF keeps
     several pages; other formats are read as one picture."""
-    src = Image.open(path) if not path.lower().endswith((".heic", ".heif")) else _open_heic(path)
-    frames = [f.copy() for f in ImageSequence.Iterator(src)] if (src.format == "TIFF" and getattr(src, "n_frames", 1) > 1) else [src]
-    return [ImageOps.exif_transpose(f) for f in frames]
+    with (Image.open(path) if not path.lower().endswith((".heic", ".heif")) else _open_heic(path)) as src:
+        many = src.format == "TIFF" and getattr(src, "n_frames", 1) > 1
+        frames = [f.copy() for f in ImageSequence.Iterator(src)] if many else [src.copy()]
+        exif = src.getexif()
+    out = []
+    for f in frames:
+        if not many and exif:
+            f.info["exif"] = exif.tobytes()     # copy() keeps the pixels; orientation lives in EXIF
+        out.append(ImageOps.exif_transpose(f))
+    return out
 
 
 def _image(doc):
     frames = image_frames(doc.path)
     if not doc.path.lower().endswith((".heic", ".heif")):
-        exif = Image.open(doc.path).getexif()
+        with Image.open(doc.path) as im:
+            exif = im.getexif()
         if exif and (0x8825 in exif or 0x010F in exif or 0x9003 in exif):
             doc.info["had_exif"] = True
     for k, im in enumerate(frames):

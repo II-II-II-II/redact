@@ -149,7 +149,8 @@ def variant_regex(cat, v):
             pre = r"(?:\+?1[\s.\-]?)?\(?" if cat == "PHONE" else ""
             return f"(?<![0-9A-Za-z]){pre}{body}(?![0-9A-Za-z])"
     toks = [t for t in re.split(r"[\s,]+", v) if t]
-    body = r"[\s,]+".join(map(_chars, toks))
+    # OCR can lose the space between two words ("7720Quillmont Drive"): make it optional.
+    body = r"[\s,]*".join(map(_chars, toks))
     edge_l = r"(?<![0-9A-Za-z])" if re.match(r"\w", toks[0]) else ""
     edge_r = r"(?![0-9A-Za-z])" if re.search(r"\w$", toks[-1]) else ""
     if cat == "PERSON" and len(toks) == 1:

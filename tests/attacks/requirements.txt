@@ -13,3 +13,5 @@ pillow_heif
 openpyxl
 python-docx
 lxml
+rapidocr; sys_platform != "darwin"
+onnxruntime; sys_platform != "darwin"

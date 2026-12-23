@@ -11,7 +11,13 @@ from PIL import Image, ImageDraw, ImageFont, PngImagePlugin
 
 OUT = sys.argv[1]
 random.seed(5)
-ARIAL = "/System/Library/Fonts/Supplemental/Arial.ttf"
+_WIN = os.environ.get("WINDIR", r"C:\Windows")
+ARIAL = next((p for p in ("/System/Library/Fonts/Supplemental/Arial.ttf", os.path.join(_WIN, "Fonts", "arial.ttf"),
+                          "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                          "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                          "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf") if os.path.isfile(p)), None)
+if ARIAL is None:
+    sys.exit("no font found; on Linux install fonts-dejavu-core")
 P = dict(name="Rosalind K. Achterberg", first="Rosalind", last="Achterberg", spouse="Tobias Achterberg",
          child="Lena Achterberg", doctor="Imani Okonkwo-Reyes", ssn="457-82-1093", ssn2="512-66-3048",
          dob="11/02/1981", child_dob="04/19/2014", street="7720 Quillmont Drive", city="Duluth, MN 55803",

@@ -1,4 +1,5 @@
-# Tested versions (macOS 26, Apple Silicon, Python 3.13). setup.sh installs these into .venv.
+# Tested versions (Python 3.13 on macOS 26 / Apple Silicon, Ubuntu 24.04 and Windows 11).
+# setup installs these into .venv (on Linux, the CPU build of torch first).
 pymupdf==2.2                  # PDF reading, true redaction (AGPL-3.0)
 pillow==13.0.0
 pillow_heif==1.9.0            # HEIC photos
@@ -9,7 +10,10 @@ gliner==0.2.30                # NER safety net (nvidia/gliner-PII)
 torch==2.15.0
 transformers==5.22.2
 huggingface_hub==2.8.0
-pyobjc-framework-Vision==13.1 # Apple Vision OCR
-pyobjc-framework-Quartz==13.1
-pyobjc-framework-Cocoa==13.1
+onnxruntime==1.32.0
+psutil==7.2.2                 # the model server and the folder watcher
+pyobjc-framework-Vision==13.1; sys_platform == "darwin"   # Apple Vision OCR
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+rapidocr==3.10.1; sys_platform != "darwin"                 # OCR on Linux and Windows (models included)
 python-docx==1.2.0            # tests only: builds the fake corpus

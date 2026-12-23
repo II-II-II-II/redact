@@ -117,10 +117,11 @@ letter = [
 W, H = 1275, 1650   # letter size at 150 dpi
 img = Image.new("L", (W, H), 250)
 d = ImageDraw.Draw(img)
-try:
-    font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Times New Roman.ttf", 30)
-except OSError:
-    font = ImageFont.load_default(size=30)
+_serif = next((p for p in ("/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+                            os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "times.ttf"),
+                            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf") if os.path.exists(p)), None)
+font = ImageFont.truetype(_serif, 30) if _serif else ImageFont.load_default(size=30)
 y = 150
 for ln in letter:
     d.text((150, y), ln, fill=25, font=font); y += 44
@@ -202,7 +203,7 @@ people = [("Margaret Thornbury", P["ssn"], P["email"], P["phone"], "Bend", "6204
 for i, r in enumerate(people, 1):
     rows.append([str(1000 + i), *r])
 import csv
-with open(f"{OUT}/customers.csv", "w", newline="") as f:
+with open(f"{OUT}/customers.csv", "w", newline="", encoding="utf-8") as f:
     csv.writer(f).writerows(rows)
 csv_pii = [r[0] for r in people] + [r[1] for r in people] + [r[2] for r in people] + [r[3] for r in people] + [P["spouse"], P["card"], "Lucia", P["friend"]]
 TRUTH["customers.csv"] = dict(pii=csv_pii, keep=["6204.77", "1180.00", "Portland", "Account closed 2024-08", "full_name", "1001"])

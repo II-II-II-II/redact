@@ -1,40 +1,26 @@
-"""Apple Vision text recognition (the engine behind Live Text): accurate, on-device, and it
-can return the exact box of any character range -- which is what lets us black out just
-"531-74-2286" inside a longer line."""
-import Quartz, Vision
-from Foundation import NSMakeRange, NSURL
+"""Text recognition with character-level boxes: Apple Vision on macOS, RapidOCR on Linux and
+Windows, Tesseract as an alternative anywhere (REDACT_OCR=vision|rapidocr|tesseract). Each
+returns the same thing: lines with text, a confidence and a box, and the box of any
+character range in a line."""
+import os
+
+from . import plat
 
 
-class Line:
-    def __init__(self, text, conf, bbox, cand):
-        self.text, self.conf, self.bbox, self._cand = text, conf, bbox, cand
-
-    def span_bbox(self, start, end):
-        """Normalized (x0, y0, x1, y1), origin top-left, for characters [start, end)."""
-        obs, err = self._cand.boundingBoxForRange_error_(NSMakeRange(start, end - start), None)
-        if obs is None:
-            return self.bbox
-        return _flip(obs.boundingBox())
-
-
-def _flip(r):
-    x, y, w, h = r.origin.x, r.origin.y, r.size.width, r.size.height
-    return (x, 1 - (y + h), x + w, 1 - y)
+def engine():
+    return (os.environ.get("REDACT_OCR") or ("vision" if plat.MAC else "rapidocr")).lower()
 
 
 def read(image_path):
-    """Lines of text, top to bottom."""
-    url = NSURL.fileURLWithPath_(image_path)
-    req = Vision.VNRecognizeTextRequest.alloc().init()
-    req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
-    req.setUsesLanguageCorrection_(True)
-    handler = Vision.VNImageRequestHandler.alloc().initWithURL_options_(url, None)
-    ok, err = handler.performRequests_error_([req], None)
-    if not ok:
-        raise RuntimeError(f"OCR failed: {err}")
-    lines = []
-    for obs in req.results() or []:
-        cand = obs.topCandidates_(1)[0]
-        lines.append(Line(str(cand.string()), float(cand.confidence()), _flip(obs.boundingBox()), cand))
-    lines.sort(key=lambda l: (round(l.bbox[1], 2), l.bbox[0]))
-    return lines
+    """Lines of text, top to bottom. Each has .text, .conf (0-1), .bbox (normalized x0, y0,
+    x1, y1, origin top-left) and .span_bbox(start, end) for characters [start, end)."""
+    name = engine()
+    if name == "vision":
+        from . import ocr_vision as eng
+    elif name == "rapidocr":
+        from . import ocr_rapid as eng
+    elif name == "tesseract":
+        from . import ocr_tesseract as eng
+    else:
+        raise ValueError(f"unknown OCR engine {name!r} (REDACT_OCR: vision, rapidocr or tesseract)")
+    return eng.read(image_path)

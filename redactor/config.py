@@ -1,6 +1,10 @@
 """Paths and constants. Everything lives under ~/Redact unless REDACT_HOME says otherwise."""
 import os
 
+from . import plat
+
+plat.load_env()     # the optional settings file, before anything below reads a setting
+
 HOME = os.path.expanduser(os.environ.get("REDACT_HOME", "~/Redact"))
 INPUT = os.path.join(HOME, "input")          # watched: drop files here
 OUTPUT = os.path.join(HOME, "output")        # redacted copies + reports: safe to share
@@ -11,9 +15,9 @@ LOGS = os.path.join(HOME, "logs")
 
 APP = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))     # the checkout
 # The local model: any llama.cpp llama-server (OpenAI-compatible, with JSON-schema output).
-# If nothing answers at LLAMA, the redactor runs SERVER_SH start to bring one up.
+# If nothing answers at LLAMA, the redactor starts one (server.py), or runs SERVER_SH start.
 LLAMA = os.environ.get("REDACT_LLM_URL", "http://127.0.0.1:" + os.environ.get("REDACT_PORT", "8899")).rstrip("/")
-SERVER_SH = os.environ.get("REDACT_SERVER_SH", os.path.join(APP, "bin", "model_server.sh"))
+SERVER_SH = os.environ.get("REDACT_SERVER_SH", "")
 GLINER_MODEL = os.environ.get("REDACT_GLINER", "nvidia/gliner-PII")
 
 DIALOG_TIMEOUT = int(os.environ.get("REDACT_DIALOG_TIMEOUT", "120"))   # then: redact all
@@ -49,4 +53,4 @@ def ensure_dirs():
         os.makedirs(d, exist_ok=True)
     for d in (KEYS, WORK):
         os.makedirs(d, mode=0o700, exist_ok=True)
-        os.chmod(d, 0o700)
+        os.chmod(d, 0o700)      # on Windows the user profile's own permissions keep it private

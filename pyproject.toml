@@ -1,0 +1,23 @@
+# Only for the `redact` and `redactw` commands (on Windows: redact.exe, and redactw.exe
+# without a console window). setup installs the pinned packages in requirements.txt and
+# then this project with `pip install -e . --no-deps`.
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "redact"
+version = "0.2.0"
+description = "Remove personal information from documents, on your own computer"
+readme = "README.md"
+license = "AGPL-3.0-only"
+requires-python = ">=3.11"
+
+[project.scripts]
+redact = "redactor.cli:main"
+
+[project.gui-scripts]
+redactw = "redactor.cli:main"
+
+[tool.setuptools]
+packages = ["redactor"]

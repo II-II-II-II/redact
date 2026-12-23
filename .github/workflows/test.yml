@@ -1,0 +1,55 @@
+# Platform checks on Linux, Windows and macOS: setup from scratch, every file format, the
+# checklist, the folder watcher, right-click batches, install/uninstall, and the model server
+# (with a 0.6B model; detection quality is tested locally with the real model, see README).
+name: test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Linux packages (a dialog tool and a virtual screen)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zenity xvfb
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/redact-ci
+          key: models-${{ runner.os }}-gliner-pii-qwen3-0.6b
+      - name: Setup (no big model; llama.cpp CPU build)
+        run: python bootstrap.py --yes --no-model --no-install --llama cpu
+      - name: Small model for the server check
+        shell: bash
+        run: |
+          mkdir -p ~/.cache/redact-ci
+          f=~/.cache/redact-ci/Qwen3-0.6B-Q4_0.gguf
+          [ -s "$f" ] || curl -fsSL -o "$f" https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_0.gguf
+      - name: Checks
+        if: runner.os == 'Linux'
+        run: xvfb-run -a .venv/bin/python tests/ci.py --install --server ~/.cache/redact-ci/Qwen3-0.6B-Q4_0.gguf
+      - name: Checks
+        if: runner.os == 'Windows'
+        run: .venv\Scripts\python.exe tests\ci.py --install --server "$HOME\.cache\redact-ci\Qwen3-0.6B-Q4_0.gguf"
+      - name: Checks
+        if: runner.os == 'macOS'
+        run: .venv/bin/python tests/ci.py --install --server ~/.cache/redact-ci/Qwen3-0.6B-Q4_0.gguf
+      - name: Logs
+        if: always()
+        shell: bash
+        run: |
+          for f in "$RUNNER_TEMP"/redact-ci-*/home/logs/*.log /tmp/redact-ci-*/home/logs/*.log "$TEMP"/redact-ci-*/home/logs/*.log; do
+            [ -f "$f" ] && { echo "== $f"; tail -40 "$f"; }
+          done; true

@@ -10,8 +10,21 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 OUT = sys.argv[1]
 random.seed(11)
-ARIAL = "/System/Library/Fonts/Supplemental/Arial.ttf"
-GEORGIA = "/System/Library/Fonts/Supplemental/Georgia.ttf"
+def _font(*paths):
+    """The first TrueType font that exists here (macOS, Windows, then common Linux places)."""
+    for p in paths:
+        if os.path.isfile(p):
+            return p
+    sys.exit(f"no font found (looked for {paths[0]} and others); on Linux install fonts-dejavu-core")
+
+
+_WIN = os.environ.get("WINDIR", r"C:\Windows")
+ARIAL = _font("/System/Library/Fonts/Supplemental/Arial.ttf", os.path.join(_WIN, "Fonts", "arial.ttf"),
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+              "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+GEORGIA = _font("/System/Library/Fonts/Supplemental/Georgia.ttf", os.path.join(_WIN, "Fonts", "georgia.ttf"),
+                "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+                "/usr/share/fonts/dejavu-serif-fonts/DejaVuSerif.ttf", "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf")
 P = dict(name="Rosalind K. Achterberg", first="Rosalind", last="Achterberg", spouse="Tobias Achterberg",
          child="Lena Achterberg", ssn="457-82-1093", ssn2="512-66-3048", dob="11/02/1981",
          street="7720 Quillmont Drive", city="Duluth, MN 55803", phone="(218) 555-0164",
