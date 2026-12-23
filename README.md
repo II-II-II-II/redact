@@ -186,7 +186,12 @@ Without a vision projector, signatures and photos on scans are not found.
 ./tests/run.sh                 # 8 fake documents with planted PII and traps
 ./tests/run.sh letter.docx     # one document
 ./tests/attacks/run.sh         # attack suite: try to get removed data back (about 20 minutes)
+./tests/attacks/run.sh --cases DIR   # the same attacks on your own cases (DIR/<name>/<file> + truth.json)
+.venv/bin/python tests/ci.py   # the platform plumbing, with a stand-in model (a few minutes)
 ```
+
+On Windows: `.venv\Scripts\python.exe tests\e2e.py`, `python tests\attacks\run.py` and
+`.venv\Scripts\python.exe tests\ci.py`.
 
 `tests/make_corpus.py` writes 8 fake documents full of planted PII and traps:
 - a W-2 PDF with a hidden form field and metadata;
@@ -220,11 +225,22 @@ The attacks:
 - read the raw bytes, including streams only an old revision points to;
 - walk every PDF object (pikepdf);
 - extract text with pdfminer.six and pypdf;
-- OCR the rendered pages with Apple Vision and tesseract;
+- OCR the rendered pages with tesseract and a second engine (Apple Vision on macOS, RapidOCR
+  elsewhere);
 - "lift the boxes": delete every drawn shape, turn invisible and white text black, drop
   clipping, force hidden layers on, widen the page, then OCR it again;
 - OCR every embedded image on its own;
 - search every Office part, attribute value, nested package and binary member.
+
+`tests/ci.py` checks what differs between platforms, without the big model: a stand-in
+model server answers every question with "nothing found", so detection is down to the
+patterns and GLiNER. It redacts every corpus file and checks that the values the patterns
+find are gone and that the copy opens; lets the checklist time out; starts three right-click
+processes at once; and drops a file on the folder watcher. With `--install` (for throwaway
+machines) it also installs, uses and uninstalls the watcher, menus and command, and with
+`--server MODEL.gguf` it starts and stops llama-server. GitHub Actions runs all of it on
+Linux, Windows and macOS on every push (`.github/workflows/test.yml`), with a 0.6B model
+for the server check.
 
 Both suites also run on real layouts: the IRS forms W-2, W-9, 1040, 1095-A, 1099-NEC,
 1099-DA and 8949, filled with fake data (fillable, flattened and scanned); public sample
@@ -268,6 +284,21 @@ document: 20-90 s for text PDFs and Office files, 50-150 s for scans.
   page.
 - English and US-centric patterns (SSN, EIN, ABA). The LLM handles other formats, but less
   reliably.
+- **Linux and Windows read scans with RapidOCR.** On the 14 test scans it read as many of
+  the planted values as Apple Vision does on macOS (81 of 82 each; Tesseract, available as
+  `REDACT_OCR=tesseract`, read 76). It sometimes drops the space after a label
+  ("DOB11/02/1981"); values are matched across that.
+- **The full model has not run on a Linux or Windows PC yet.** The Linux results below used
+  the Mac's model server from a Linux container; Windows and x64 Linux are checked on
+  GitHub's machines with a 0.6B model, which tests the plumbing, not detection. Speed on a
+  PC depends on its GPU.
+- Windows 11 shows the menu entry under "Show more options", and File Explorer hides it
+  when more than 15 files are selected (use the drop folder for big batches). The private
+  `keys\` folder relies on your user profile's permissions (by default, only you and
+  administrators).
+- Linux: Thunar (Xfce) gets no menu entry of its own; use Open With > Redact. Without
+  systemd (WSL, for one) the watcher starts with the desktop session, or run
+  `redact watch --forever` yourself.
 
 ## License
 

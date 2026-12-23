@@ -106,6 +106,13 @@ def find(text):
     for m in re.finditer(r"(?<![\w+])\+(?!1\b)\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}(?![\w.,-])", text):
         if len(re.sub(r"\D", "", m.group())) >= 9 and not re.search(r"\.\d{2}$", m.group()):
             add(m, "PHONE")   # international; not "+925.00" style amounts
+    # A capitalized name after a title ("Dear Ms. Halvorsen"): a person, whatever the model
+    # makes of it. One name word only, so "Dr. Smith Medical" doesn't make "Medical" a name;
+    # and not "Dr" after a capitalized word, which is a street ("Oak Dr. Suite 4").
+    for m in re.finditer(r"\b(Mr|Mrs|Ms|Mx|Miss|Dr|Prof)\.?[ \t]+(?:[A-Z]\.[ \t]?)?[A-Z](?:[a-z]|['\u2019][A-Z])[A-Za-z'\u2019-]*\b", text):
+        if m.group(1) == "Dr" and re.search(r"[A-Z][A-Za-z]*\.?[ \t]+$", text[max(0, m.start() - 40):m.start()]):
+            continue
+        add(m, "PERSON")
     date = (r"(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d{2}-\d{2}|"
             r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.? \d{1,2},? \d{4}|"
             r"\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]* \d{4})")
