@@ -247,14 +247,18 @@ Both suites also run on real layouts: the IRS forms W-2, W-9, 1040, 1095-A, 1099
 policies, statements, EOBs and a crypto tax report; and synthetic insurance and tax
 documents from Gretel's `synthetic_pii_finance_multilingual` dataset (Apache-2.0).
 
-Results on 2026-12-22 (M1 Max, Qwen4-35B-A3B), before and after the review that added the
-attack suite:
+Results on 2026-12-22 with Qwen4-35B-A3B on an M1 Max. Linux ran in an Ubuntu 24.04 (ARM64)
+container that used the Mac's model server, so it tests the Linux code and RapidOCR with the
+real model. "Before" is the version before the review that added the attack suite:
 
-| | Before | Now |
-|---|---|---|
-| Attack suite | 11 of 31 leaked, 1 crashed | 1 of 32 leaked: a comb-box number with no label (see Limits) |
-| Real layouts (43 documents) | 16 leaked, 1 crashed; all 14 fillable or flattened IRS forms leaked every value | none leaked, none crashed |
-| `tests/run.sh` corpus | no leaks | no leaks |
+| | Before (macOS) | macOS now | Linux now |
+|---|---|---|---|
+| Attack suite | 11 of 31 leaked, 1 crashed | 1 of 32 leaked: a comb-box number with no label (see Limits) | the same 1 of 32 |
+| Real layouts (43 documents) | 16 leaked, 1 crashed; all 14 fillable or flattened IRS forms leaked every value | none leaked, none crashed | none leaked, none crashed |
+| `tests/run.sh` corpus | no leaks | no leaks | no leaks |
+
+`tests/ci.py` on GitHub's machines: every check passes on Windows (x64), Ubuntu (x64) and
+macOS.
 
 One synthetic document labels an insurer's 1-800 number as personal; the redactor leaves
 business toll-free numbers to the model's judgment, and the model kept it. Two things were
@@ -267,6 +271,9 @@ document: 20-90 s for text PDFs and Office files, 50-150 s for scans.
 - **No redaction tool is perfect.** The LLM is not deterministic and can miss things; the
   second check catches most misses, not all. Skim the copy before sharing anything highly
   sensitive.
+- **Its answers vary most when it is busy.** With two test suites sharing the model at once,
+  it once missed a name after "Dear Ms." (a rule now catches those) and once marked three
+  signatures on a typed invoice. Neither happened when the same files ran alone.
 - **Box sizes show lengths.** A box covers what it removed, and the text around it keeps its
   place, so someone can estimate how long a removed name was. Every redaction that keeps
   the layout has this property.
