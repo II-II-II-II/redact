@@ -138,24 +138,44 @@ def start(log=lambda m: print(m, file=sys.stderr, flush=True)):
         # Discrete GPUs vary: llama.cpp's --fit (on by default) places as many layers and
         # experts on the GPU as fit, the rest on the CPU.
         args += ["--parallel", os.environ.get("REDACT_PARALLEL", "1")]
+    spec = []
     if _supports(exe, "draft-mtp"):
-        # MTP speculative decoding: about +34% speed, identical output at temperature 0.
-        args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
+        # MTP speculative decoding: about +34% speed, identical output at temperature 0. Only
+        # models with MTP layers have it (Qwen4 does); others are started again without.
+        spec = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
     # --reasoning off: no hidden thinking tokens unless a request asks for them.
-    args += ["--reasoning", "off", "--temp", "0.7", "--top-p", "0.8", "--top-k", "20", "--min-p", "0.0",
-             "-c", str(s["ctx"]), "--port", str(s["port"]), "--host", "127.0.0.1"]
-    args += shlex.split(os.environ.get("REDACT_SERVER_ARGS", ""), posix=not plat.WIN)
+    rest = ["--reasoning", "off", "--temp", "0.7", "--top-p", "0.8", "--top-k", "20", "--min-p", "0.0",
+            "-c", str(s["ctx"]), "--port", str(s["port"]), "--host", "127.0.0.1"]
+    rest += shlex.split(os.environ.get("REDACT_SERVER_ARGS", ""), posix=not plat.WIN)
     os.makedirs(os.path.dirname(s["log"]) or ".", exist_ok=True)
-    p = plat.spawn(args, log_path=s["log"])
     log(f"starting llama-server on 127.0.0.1:{s['port']} (log: {s['log']})...")
+    err, logged = _launch(args + spec + rest, s)
+    if err and spec and "MTP" in logged:
+        log("this model has no MTP layers; starting without speculative decoding")
+        err, logged = _launch(args + rest, s)
+    if err:
+        raise RuntimeError(err)
+    log("ready")
+
+
+def _launch(args, s):
+    """Start llama-server and wait until it answers: (None, "") when healthy, else (what went
+    wrong, what it logged this time)."""
+    start = os.path.getsize(s["log"]) if os.path.exists(s["log"]) else 0
+    p = plat.spawn(args, log_path=s["log"])
     for _ in range(150):
         if healthy(s["port"]):
-            log("ready")
-            return
+            return None, ""
         if p.poll() is not None:
-            raise RuntimeError("llama-server exited:\n" + _tail(s["log"]))
+            try:
+                with open(s["log"], encoding="utf-8", errors="replace") as f:
+                    f.seek(start)
+                    logged = f.read()
+            except OSError:
+                logged = ""
+            return "llama-server exited:\n" + "\n".join(logged.splitlines()[-6:]), logged
         time.sleep(2)
-    raise RuntimeError(f"llama-server did not become healthy in 300s; see {s['log']}")
+    return f"llama-server did not become healthy in 300s; see {s['log']}", ""
 
 
 def stop(log=lambda m: print(m, file=sys.stderr, flush=True)):

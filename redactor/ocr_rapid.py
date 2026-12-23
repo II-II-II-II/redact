@@ -16,6 +16,10 @@ def _engine():
             "Global.log_level": "error",
             "Global.text_score": 0.0,          # keep hard-to-read lines too: they may be personal
             "Global.max_side_len": int(os.environ.get("REDACT_OCR_MAX_SIDE", "3000")),
+            # Line boxes hug the text: the default padding (1.6) reaches into the lines above
+            # and below, and their black boxes would cover neighbouring text. 1.3 reads the
+            # test scans as well as 1.6 does.
+            "Det.unclip_ratio": 1.3,
         })
     return _ENGINE
 

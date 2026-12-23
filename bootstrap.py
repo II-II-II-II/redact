@@ -91,8 +91,8 @@ def checks():
     if MAC and arch != "arm64":
         print("warning: not Apple Silicon; the local model will be very slow.")
     if 0 < ram_gb() < 48:
-        print(f"warning: {ram_gb():.0f} GB RAM. The default model needs about 24 GB for itself plus room for the\n"
-              "context; with a GPU, llama.cpp keeps part of it in GPU memory.")
+        print(f"warning: {ram_gb():.0f} GB RAM. The default model needs about 36 GB of memory: RAM, plus GPU memory\n"
+              "if you have a GPU (llama.cpp splits the model between them).")
 
 
 def venv():

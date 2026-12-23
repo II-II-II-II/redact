@@ -1,11 +1,12 @@
 #!/bin/bash
-# The `redact` command. Runs fully offline: the GLiNER model is loaded from the local
-# Hugging Face cache, and the only network call is to the local model on 127.0.0.1.
+# The `redact` command on macOS and Linux (on Windows: redact.exe). Runs fully offline: the
+# GLiNER model is loaded from the local Hugging Face cache, and the only network call is to
+# the local model on 127.0.0.1.
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 # Optional settings (REDACT_MODEL, REDACT_LLM_URL, ...; see README.md), shared by the
-# terminal, the folder watcher and the Finder Quick Action.
+# terminal, the folder watcher and the right-click menu.
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/redact/env"
 if [ -f "$CONF" ]; then set -a; . "$CONF"; set +a; fi
 export PYTHONPATH="$HERE" PYTHONWARNINGS=ignore TOKENIZERS_PARALLELISM=false HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1
-export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+[ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 exec "$HERE/.venv/bin/python" -m redactor.cli "$@" 2> >(grep -v -E "Warning|warn\(|NOTE: Redirects|^\s*$" >&2)

@@ -14,6 +14,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # macOS is also tested on a Mac with the real model; hosted Mac runners are sometimes
+    # not available at all.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +33,11 @@ jobs:
             ~/.cache/redact-ci
           key: models-${{ runner.os }}-gliner-pii-qwen3-0.6b
       - name: Setup (no big model; llama.cpp CPU build)
-        run: python bootstrap.py --yes --no-model --no-install --llama cpu
+        if: runner.os != 'Windows'
+        run: ./setup.sh --yes --no-model --no-install --llama cpu
+      - name: Setup (no big model; llama.cpp CPU build)
+        if: runner.os == 'Windows'
+        run: powershell -ExecutionPolicy Bypass -File setup.ps1 --yes --no-model --no-install --llama cpu
       - name: Small model for the server check
         shell: bash
         run: |

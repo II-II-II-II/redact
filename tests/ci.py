@@ -142,14 +142,15 @@ def watcher(corpus, start=True):
         before = set(os.listdir(out)) if os.path.isdir(out) else set()
         shutil.copy(os.path.join(corpus, "w2_2025.pdf"), os.path.join(inbox, "ci-drop.pdf"))
         t0 = time.time()
-        while time.time() - t0 < 600:
-            made = [f for f in os.listdir(out) if f not in before and f.startswith("ci-drop") and not f.endswith(".report.md")] if os.path.isdir(out) else []
-            if made and not os.path.exists(os.path.join(inbox, "ci-drop.pdf")):
-                break
+        while time.time() - t0 < 600 and os.path.exists(os.path.join(inbox, "ci-drop.pdf")):
             time.sleep(2)
+        time.sleep(1)
+        made = [f for f in os.listdir(out) if f not in before and f.startswith("ci-drop") and not f.endswith(".report.md")] if os.path.isdir(out) else []
         moved = os.path.exists(os.path.join(orig, "ci-drop.pdf"))
+        failed = os.path.exists(os.path.join(orig, "failed", "ci-drop.pdf"))
+        log = os.path.join(HOME, "logs", "errors.log")
         check(f"watcher: dropped file redacted ({'started here' if start else 'the installed one'})", bool(made) and moved,
-              f"{time.time() - t0:.0f}s, copy={made}, original moved={moved}")
+              f"{time.time() - t0:.0f}s, copy={made}, original moved={moved}" + (", FAILED: " + open(log, encoding="utf-8").read()[-300:] if failed and os.path.exists(log) else ""))
     finally:
         if proc:
             proc.terminate()
@@ -157,6 +158,25 @@ def watcher(corpus, start=True):
 
 
 def install(corpus):
+    # A watcher started at login (systemd, launchd) doesn't inherit this environment; it
+    # reads the settings file, so the stand-in model's address goes there.
+    from redactor import plat
+    conf = plat.config_file()
+    saved = open(conf, encoding="utf-8").read() if os.path.exists(conf) else None
+    os.makedirs(os.path.dirname(conf), exist_ok=True)
+    with open(conf, "a", encoding="utf-8") as f:
+        f.write(f"\nREDACT_LLM_URL={os.environ['REDACT_LLM_URL']}\n")
+    try:
+        _install(corpus)
+    finally:
+        if saved is None:
+            os.remove(conf)
+        else:
+            with open(conf, "w", encoding="utf-8") as f:
+                f.write(saved)
+
+
+def _install(corpus):
     r = redact("install")
     print("      " + r.stdout.strip().replace("\n", "\n      "))
     check("install: runs", r.returncode == 0, r.stderr.strip()[-400:])
@@ -167,12 +187,14 @@ def install(corpus):
         check("install: File Explorer menu entry", "review" in cmd and "--queue" in cmd, cmd)
         exe = os.path.join(os.path.expanduser("~"), ".local", "bin", "redact.exe")
         r2 = subprocess.run([exe, "server", "status"], capture_output=True, text=True)
-        check("install: redact.exe on the command path works", r2.returncode == 0, (r2.stdout + r2.stderr).strip()[-200:])
+        check("install: redact.exe on the command path works", r2.returncode in (0, 3) and r2.stdout.strip() in ("down", "up on 127.0.0.1:8899"),
+              (r2.stdout + r2.stderr).strip()[-200:])
     elif sys.platform.startswith("linux"):
         from redactor import install_linux as L
         check("install: Open With entry", os.path.exists(L.APP_ENTRY), L.APP_ENTRY)
         r2 = subprocess.run([os.path.expanduser("~/.local/bin/redact"), "server", "status"], capture_output=True, text=True)
-        check("install: ~/.local/bin/redact works", r2.returncode == 0, (r2.stdout + r2.stderr).strip()[-200:])
+        check("install: ~/.local/bin/redact works", r2.returncode in (0, 3) and r2.stdout.strip() in ("down", "up on 127.0.0.1:8899"),
+              (r2.stdout + r2.stderr).strip()[-200:])
     watcher(corpus, start=False)
     r = redact("uninstall")
     check("uninstall: runs", r.returncode == 0, (r.stdout + r.stderr).strip()[-300:])

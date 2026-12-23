@@ -96,7 +96,7 @@ def _menus():
             _write(path, script, 0o755)
             made.append(label)
     if shutil.which("dolphin") or os.path.isdir(os.path.dirname(DOLPHIN)):
-        _write(DOLPHIN, "[Desktop Entry]\nType=Service\n"
+        _write(DOLPHIN, "[Desktop Entry]\nType=Service\nName=Redact\n"
                         f"MimeType={';'.join(MIME)};\nActions=redact\nX-KDE-Priority=TopLevel\n\n"
                         "[Desktop Action redact]\nName=Redact\nIcon=document-properties\n"
                         f"Exec={cmd} %F\n", 0o755)    # KDE 6 runs only executable service menus

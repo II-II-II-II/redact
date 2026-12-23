@@ -164,6 +164,12 @@ def _review_queued(files, book):
     config.ensure_dirs()
     q = os.path.join(config.WORK, "review-queue")       # file names can be personal: keep it private
     os.makedirs(q, mode=0o700, exist_ok=True)
+    for n in os.listdir(q):      # left by a run that crashed: not what anyone is waiting for now
+        try:
+            if time.time() - os.path.getmtime(os.path.join(q, n)) > 3600:
+                os.remove(os.path.join(q, n))
+        except OSError:
+            pass
     for f in files:
         tmp = os.path.join(q, f"{time.time_ns()}-{uuid.uuid4().hex[:8]}")
         with open(tmp + ".tmp", "w", encoding="utf-8") as fh:
@@ -262,15 +268,19 @@ def _move_original(path, sub=""):
             return
         except PermissionError:
             time.sleep(1 + attempt)
-    # Still open in another program: keep a copy with the originals and leave it in place.
-    shutil.copy2(path, dest)
-    skips = _skips()
-    skips = {p: s for p, s in skips.items() if os.path.exists(p)}
+    # Still open in another program: keep a copy with the originals, leave it in place, and
+    # don't take it again until it changes.
+    try:
+        shutil.copy2(path, dest)
+        kept = "copied to originals/"
+    except OSError:
+        kept = "not copied"
+    skips = {p: s for p, s in _skips().items() if os.path.exists(p)}
     skips[path] = _stamp(path)
     with open(_skips_path(), "w", encoding="utf-8") as f:
         json.dump(skips, f)
     from . import ui
-    ui.notify("Redact", f"{os.path.basename(path)} is open in another program, so it stays in input/ (copied to originals/)")
+    ui.notify("Redact", f"{os.path.basename(path)} is open in another program, so it stays in input/ ({kept})")
 
 
 def cmd_watch(a):
@@ -305,9 +315,15 @@ def cmd_watch(a):
             ui.notify("Redact", f"Failed on {os.path.basename(f)} (moved to originals/failed): {e}")
             try:
                 _move_original(f, "failed")
-            except Exception as e2:
+            except Exception as e2:       # can't even look at it: leave it until it changes
                 _log_error(f, e2)
-                return
+                try:
+                    skips = _skips()
+                    skips[f] = _stamp(f)
+                    with open(_skips_path(), "w", encoding="utf-8") as fh:
+                        json.dump(skips, fh)
+                except OSError:
+                    return
 
 
 def _watch_forever(a):

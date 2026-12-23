@@ -105,6 +105,8 @@ def _window(items, prompt, timeout):
 
     root = tk.Tk()
     root.title(TITLE)
+    if plat.LINUX:
+        ttk.Style(root).theme_use("clam")      # clear check marks; Windows keeps its native look
     root.attributes("-topmost", True)
     result = {"result": "cancel"}
     left = [timeout]
@@ -113,7 +115,8 @@ def _window(items, prompt, timeout):
     ttk.Label(frm, text=prompt, wraplength=640, justify="left").pack(anchor="w", pady=(0, 10))
     box = ttk.Frame(frm)
     box.pack(fill="both", expand=True)
-    canvas = tk.Canvas(box, highlightthickness=0, height=min(28 * len(items), 380), width=660)
+    canvas = tk.Canvas(box, highlightthickness=0, height=min(28 * len(items), 380), width=660,
+                       background=ttk.Style(root).lookup("TFrame", "background") or None)
     bar = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
     inner = ttk.Frame(canvas)
     inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))

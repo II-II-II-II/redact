@@ -98,7 +98,11 @@ def install():
     con, gui = _scripts()
     os.makedirs(BIN, exist_ok=True)
     if con[0].lower().endswith("redact.exe"):
-        shutil.copy2(con[0], EXE)
+        try:
+            shutil.copy2(con[0], EXE)
+        except PermissionError:     # it is the program running this install: move it aside
+            os.replace(EXE, EXE + f".old-{int(time.time())}")
+            shutil.copy2(con[0], EXE)
         command = EXE
     else:
         command = os.path.join(BIN, "redact.cmd")

@@ -1,8 +1,9 @@
 # redact
 
-Remove personal information from documents **on your Mac**, and get back a copy in the
-same format that is safe to hand to a cloud AI, a colleague or a vendor. Nothing leaves
-the machine: the models run locally and the tool makes no network calls.
+Remove personal information from documents **on your own computer** (macOS, Linux or
+Windows), and get back a copy in the same format that is safe to hand to a cloud AI, a
+colleague or a vendor. Nothing leaves the machine: the models run locally and the tool
+makes no network calls.
 
 ```
 Employee's name: Margaret A. Thornbury         ->   Employee's name: [PERSON_1]
@@ -24,7 +25,7 @@ Dear Margaret,                                 ->   Dear [PERSON_1],
 - **You choose.** A checklist shows everything found; untick what to keep (say, names but
   not SSNs). If nobody answers, everything is redacted.
 - **Reversible, locally.** A private key file maps labels to real values, so you can put
-  the real names back into an AI's answer on your Mac.
+  the real names back into an AI's answer on your computer.
 
 ## How it finds things
 
@@ -32,7 +33,7 @@ Three detectors, then a second look:
 
 | Stage | Code | What it does |
 |---|---|---|
-| Read | `extract.py`, `ocr.py` | PDF text layer plus Apple Vision OCR of every rendered page (character-exact boxes), so scans, text drawn as shapes and fonts that don't decode are read too; hidden layers, text outside the crop box, form fields, annotations, bookmarks; Word/Excel XML including headers, footers, comments, tracked deletions, properties, glossary, charts, pivot caches, link targets, document variables, embedded workbooks and pictures; CSV in any encoding Excel writes |
+| Read | `extract.py`, `ocr.py` | PDF text layer plus OCR of every rendered page (Apple Vision on macOS, [RapidOCR](https://github.com/RapidAI/RapidOCR) on Linux and Windows, with character-level boxes), so scans, text drawn as shapes and fonts that don't decode are read too; hidden layers, text outside the crop box, form fields, annotations, bookmarks; Word/Excel XML including headers, footers, comments, tracked deletions, properties, glossary, charts, pivot caches, link targets, document variables, embedded workbooks and pictures; CSV in any encoding Excel writes |
 | Find | `patterns.py` | Checksum- and context-validated SSN (also in comb boxes), EIN/ITIN, card numbers (Luhn), routing numbers (ABA), IBAN, account numbers, crypto wallet addresses (Bitcoin and Ethereum, checksums verified), VINs (check digit), phones, emails, dates of birth, IPs, MRNs, licenses |
 | Find | `ner.py` | [GLiNER-PII](https://huggingface.co/nvidia/gliner-PII) for names and addresses, as a safety net |
 | Find | `llm.py`, `detect.py` | A local LLM ([Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF)) reads the text with the candidates, rejects false hits, finds what the rules can't (a lone first name, a child's school, a diagnosis), groups every spelling of a name under one person, classifies table columns, and uses vision to find signatures and photos |
@@ -45,32 +46,56 @@ includes a surname in the file name.
 
 ## Requirements
 
-- macOS on Apple Silicon. It uses Apple Vision for OCR, plus Finder and launchd.
-- 64 GB of memory recommended: the default model uses about 36 GB while loaded.
-- About 40 GB of disk for the model, Python 3.11+, and [Homebrew](https://brew.sh) for
-  llama.cpp.
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| Computer | Apple Silicon | x86-64 or ARM64 (Ubuntu 22.04+ or similar) | Windows 10 or 11, x64 |
+| Memory | 64 GB recommended | RAM plus GPU memory of 48 GB or more | as Linux |
+| OCR | Apple Vision, built in | RapidOCR, installed by setup | RapidOCR, installed by setup |
+| llama.cpp | Homebrew | downloaded by setup | downloaded by setup |
+| Python | 3.11+ | 3.11+ with venv (`sudo apt install python3-venv`) | 3.11+ ([python.org](https://www.python.org) or `winget install Python.Python.3.13`) |
+
+The default model takes about 36 GB of memory while loaded and 35 GB of disk. On Linux and
+Windows llama.cpp puts as much of it on the GPU as fits and keeps the rest in RAM, so RAM
+and GPU memory together need about 40 GB free (say, 32 GB of RAM and a 12 GB graphics
+card). Setup picks the llama.cpp build for the GPU: CUDA for NVIDIA, Vulkan for AMD and
+Intel, otherwise the CPU build, which is slow. The full model has not yet been run on a
+Linux or Windows PC; see Tests for what has.
 
 ## Install
 
+macOS and Linux:
 ```bash
 git clone https://github.com/II-II-II-II/redact.git ~/.local/share/redact
 cd ~/.local/share/redact
 ./setup.sh
 ```
 
-`setup.sh` does six things:
-1. Creates `.venv` and installs the Python packages.
+Windows (PowerShell):
+```powershell
+git clone https://github.com/II-II-II-II/redact.git $HOME\.local\share\redact
+cd $HOME\.local\share\redact
+powershell -ExecutionPolicy Bypass -File setup.ps1
+```
+
+Setup (`bootstrap.py`, which both scripts run) does six things:
+1. Creates `.venv` and installs the Python packages (on Linux, the CPU build of PyTorch:
+   the NER model is small).
 2. Downloads GLiNER-PII (about 2 GB).
-3. Offers to `brew install llama.cpp`.
-4. Offers to download the model (about 37 GB). Below is the manual command.
-5. Runs `redact install`, which creates `~/Redact`, the folder watcher, the Finder Quick
-   Action and `~/.local/bin/redact`.
+3. Gets llama.cpp: `brew install llama.cpp` on macOS; elsewhere the build for your GPU from
+   [its releases](https://github.com/ggml-org/llama.cpp/releases), into `vendor/`. To use
+   your own build, set `LLAMA_BIN`.
+4. Offers to download the model (about 35 GB). Below is the manual command.
+5. Runs `redact install`, which creates `~/Redact`, the folder watcher, the right-click
+   menu entry and the `redact` command (see Use).
 6. Uninstalls with `redact uninstall`; your files are kept.
 
-Keep the checkout **out of** `~/Documents`, `~/Desktop` and `~/Downloads`. macOS blocks
-background agents from reading those folders, so the folder watcher would fail there.
+`--yes` skips the questions, `--no-model` skips the model, and `--llama cuda|vulkan|cpu`
+picks the llama.cpp build. `python3 bootstrap.py --help` lists the options.
 
-To download the model manually:
+On macOS, keep the checkout **out of** `~/Documents`, `~/Desktop` and `~/Downloads`. macOS
+blocks background agents from reading those folders, so the folder watcher would fail there.
+
+To download the model manually (Windows: `.venv\Scripts\hf.exe`, and `$HOME\models\...`):
 ```bash
 .venv/bin/hf download unsloth/Qwen4-35B-A3B-GGUF \
   UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf \
@@ -78,29 +103,34 @@ To download the model manually:
   mmproj-F16.gguf --local-dir ~/models/Qwen4-35B-A3B-GGUF
 ```
 
-The model server starts by itself when needed (`bin/model_server.sh`) and stays up for the
-next document. Stop it with `bin/model_server.sh stop`.
+The model server starts by itself when needed and stays up for the next document.
+`redact server status` shows it, and `redact server stop` stops it.
 
 ## Use
 
 | Where | What you do | What happens |
 |---|---|---|
-| **Finder** | Right-click a file > Quick Actions > **Redact** | Checklist, then the copy appears in `~/Redact/output/` and Finder shows it |
-| **Drop folder** | Put files in `~/Redact/input/` | Same checklist. The original moves to `~/Redact/originals/` (Option-drag to copy instead) |
+| **Finder** (macOS) | Right-click a file > Quick Actions > **Redact** | Checklist, then the copy appears in `~/Redact/output/` and Finder shows it |
+| **File Explorer** (Windows) | Right-click a file > **Redact** (Windows 11: Show more options > **Redact**) | The same; Explorer shows the copy |
+| **File manager** (Linux) | GNOME Files and Caja: right-click > Scripts > **Redact**. Dolphin and Nemo: right-click > **Redact**. Any: Open With > **Redact** | The same; the file manager shows the copy |
+| **Drop folder** | Put files in `~/Redact/input/` | Same checklist. The original moves to `~/Redact/originals/` (copy the file in to keep it where it was) |
 | **Terminal** | `redact review FILE...` or `redact auto FILE...` | `auto` redacts everything without asking and prints labels only |
 | **AI agents** | Install the skill in `skills/redact-docs/` | The agent redacts a file before reading it, and only ever reads the copy |
 | **Local chat agent** | Open an agent that runs on the local model (e.g. OpenClaude) in `~/Redact` | `~/Redact/CLAUDE.md` teaches it to scan, show what it found, and ask what to keep |
 
-The checklist starts with everything selected. Cmd-click to deselect what you want to
-keep, then click **Redact selected**. No answer in 2 minutes means redact everything; so
+The checklist starts with everything selected. Untick (on macOS, Cmd-click) what you want
+to keep, then click **Redact selected**. No answer in 2 minutes means redact everything; so
 does no screen. Cancel makes no copy; from the drop folder, the original then moves to
-`~/Redact/originals/skipped/`.
+`~/Redact/originals/skipped/`. On Linux the checklist is zenity or kdialog when the desktop
+has one, else a Tk window; on Windows it is a Tk window.
+
+`~/Redact` is `%USERPROFILE%\Redact` on Windows.
 
 Each run writes three files:
 - `~/Redact/output/<name>.redacted.<ext>`: the copy. Safe to share.
 - `~/Redact/output/<name>.redacted.report.md`: what was removed, by label and count, and how
   the check went. It holds no values.
-- `~/Redact/keys/<name>.<time>.key.json` (mode 0600): label to real value. **Never share it.**
+- `~/Redact/keys/<name>.<time>.key.json` (private to you): label to real value. **Never share it.**
 
 Turn labeled text (an AI's answer, say) back into real values:
 ```bash
@@ -114,6 +144,8 @@ redact apply FILE --findings ID [--keep PERSON_2,ADDRESS_1] [--keep-category ADD
 redact auto FILE... [--show-values]    redact everything; prints labels only
 redact review FILE...                  checklist dialog, then redact
 redact restore FILE|- (--doc COPY | --key KEY) [-o OUT]
+redact watch [--forever]               the folder watcher (one pass, or keep watching)
+redact server start|stop|status        the local model server
 redact install | uninstall
 ```
 
@@ -128,18 +160,21 @@ cloud agent: **never let it read the original**. Never let it read `keys/` eithe
 
 ## Settings
 
-Optional. Put them in `~/.config/redact/env` (shell syntax, e.g. `REDACT_DIALOG_TIMEOUT=300`).
-The terminal command, the folder watcher and the Quick Action all read this file.
+Optional. Put them in the settings file, one per line (e.g. `REDACT_DIALOG_TIMEOUT=300`):
+`~/.config/redact/env` on macOS and Linux, `%APPDATA%\redact\env` on Windows. The terminal
+command, the folder watcher and the right-click menu all read it.
 
 | Variable | Default | |
 |---|---|---|
 | `REDACT_HOME` | `~/Redact` | input/, output/, originals/, keys/, logs/ |
 | `REDACT_DIALOG_TIMEOUT` | `120` | seconds before an unanswered checklist means "redact all" |
-| `REDACT_MODEL` | `~/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/...-00001-of-00002.gguf` | GGUF for `bin/model_server.sh` |
+| `REDACT_MODEL` | `~/models/Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/...-00001-of-00002.gguf` | GGUF the model server loads |
 | `REDACT_MMPROJ` | `mmproj-F16.gguf` next to the model folder | vision projector; empty disables signature/photo detection |
-| `REDACT_PORT`, `REDACT_CTX` | `8899`, `131072` | llama-server port and context |
+| `REDACT_PORT`, `REDACT_CTX` | `8899`; `131072` on macOS, `32768` elsewhere | llama-server port and context |
+| `REDACT_SERVER_ARGS` | | more llama-server options, e.g. `--n-cpu-moe 20` or `-ngl 0` |
+| `REDACT_OCR` | `vision` on macOS, `rapidocr` elsewhere | OCR engine: `vision`, `rapidocr` or `tesseract` (with `REDACT_OCR_LANG`, default `eng`) |
 | `REDACT_LLM_URL` | `http://127.0.0.1:$REDACT_PORT` | use a llama-server you run yourself (keep it on localhost) |
-| `LLAMA_BIN` | `/opt/homebrew/opt/llama.cpp/bin` | where `llama-server` is |
+| `LLAMA_BIN` | Homebrew's on macOS, `vendor/llama.cpp` elsewhere, then `PATH` | the folder `llama-server` is in |
 
 Other models served by llama-server should work, but the prompts were tuned and tested only
 on Qwen4-35B-A3B. A server must support `response_format` JSON schemas, which llama.cpp does.
